@@ -1,0 +1,1412 @@
+{
+  "schema": 2,
+  "about": "Settings of the extra levers (af3_faster.extra). 'defaults' applies to every GPU. A capability entry may replace the lever list ('levers'); in the built-in table 8.0, 8.6, 8.9, 9.0, 10.0, 12.0 and 12.1 do (dit_rowshared added, with a size bound measured on cards of each capability). 'compute_capability' holds what belongs to a GPU generation, keyed by CUDA compute capability (never by card model): kernel tile rows ('tiles', applied on top of the kit's table for that capability, of the table it borrows through 'tiles_from', or of the kit's safe rows), or settings measured to differ there (merged over the defaults; in the built-in table kernel launch settings, the unroll plan and the size bound of dit_rowshared). 'validated_builds' lists, per '<distribution>==<version>' of AlphaFold 3, the levers ported to that source. Settings named LAUNCH_<KERNEL> are launch numbers of the pair kernels (tile, warps, pipeline stages): the combinations used here leave the output bit-identical, but a new one must be checked (a 32-row triangle-attention epilogue tile with 16 warps does not). Extend or override without editing this file through AF3_FASTER_GPU_PROFILES=/path/to/more.json (same layout).",
+  "validated_builds": {
+    "alphafold3==3.0.4": [
+      "token_logits_hoist",
+      "pairfuse",
+      "diffusion_unroll",
+      "template_dedup",
+      "atom_adaln_hoist",
+      "atom_keys",
+      "dit_rowshared",
+      "triattn_rows",
+      "dit_cond_merge",
+      "dit_gemm",
+      "msa_rows",
+      "atom_rows",
+      "dit_flat"
+    ],
+    "alphafold3==3.0.5": [
+      "token_logits_hoist",
+      "pairfuse",
+      "diffusion_unroll",
+      "template_dedup",
+      "atom_adaln_hoist",
+      "atom_keys",
+      "dit_rowshared",
+      "triattn_rows",
+      "dit_cond_merge",
+      "dit_gemm",
+      "msa_rows",
+      "atom_rows",
+      "dit_flat"
+    ],
+    "alphafold3-colabfold==3.1.7": [
+      "token_logits_hoist",
+      "pairfuse",
+      "diffusion_unroll",
+      "template_dedup",
+      "of3_logits_hoist",
+      "atom_keys",
+      "dit_rowshared",
+      "triattn_rows",
+      "dit_cond_merge",
+      "dit_gemm",
+      "dit_flat",
+      "msa_rows",
+      "atom_rows"
+    ]
+  },
+  "defaults": {
+    "levers": [
+      "pairfuse",
+      "diffusion_unroll",
+      "template_dedup",
+      "of3_logits_hoist",
+      "atom_keys",
+      "triattn_rows",
+      "dit_cond_merge",
+      "dit_gemm",
+      "dit_flat",
+      "msa_rows",
+      "atom_rows"
+    ],
+    "settings": {
+      "TRIMUL_XLA_MIN_DRIVER_MIB": "800",
+      "UNROLL": "1024:full,*:inner",
+      "ATOM_KEYS": "proj",
+      "LAUNCH_TRIMUL": "t1=64,w1=8",
+      "LAUNCH_TRANSITION": "t=128,num_warps=8,num_stages=1",
+      "OF3_HOIST_MAX_TOKENS": "mem540res4.6"
+    },
+    "evidence": "alphafold3 3.0.4: 1.59/1.50/1.34/1.41/1.38x (RTX 5090) and 1.96/1.72/1.59/1.42/1.31x (RTX 4090) over the kit levers at 64/128/256/512/1024 tokens; 25 real inputs on RTX 5090, 5080, 4090, 4070 Ti SUPER and 3090 Ti: 1.36-1.51x, no input above its seed-to-seed spread on the confident residues (pLDDT >= 70)",
+    "evidence_padding": "msa_rows and atom_rows: rows that hold padding are not computed (the flat atom list at 9 / 12 / 18 atoms per token instead of 24, the MSA at 64 / 512 rows instead of 1024), on any hardware. Found with a kernel profile of one 512-token seed on the RTX 5090 in which every kernel is attributed to its HLO instruction and source module (profiling/prof_attributed.sh, attribute_kernels.py): the atom transformers ran 12 288 atom slots for 4 171 atoms and the MSA module 1024 rows for a 33-row alignment. Both repeats at 2 % or more on every card measured (8.6, 8.9, 12.0), so they are defaults for every capability; per card in compute_capability.<cc>.evidence_padding. Both act during featurisation: fullFold's look-ahead featurisation children apply them through FULLFOLD_FEAT_INIT (extra/feat_child.py; checked with the fullFold CLI on both builds: featpool.jsonl verify_bitwise true, no in-process fallback).",
+    "evidence_token_logits_hoist": "token_logits_hoist is not a default: per seed on top of the defaults, 3 seeds, the chain run twice, 64 / 128 / 256 / 512 / 1024 tokens: RTX 5090 1.000 / 1.001 / 1.006 / 1.013 / 1.010x, RTX 4090 0.999 / 0.997 / 1.007 / 1.017 / 1.017x; the largest single repeat on any of eight cards is 1.108x (gb10, 128 tokens) and no card has both repeats at 2 %. Under the fully unrolled step it is skipped above 1708 tokens (token_logits_hoist.slice_kernel_unsafe): the 24 blocks' f32 logits are then copied out of the stash at constant byte offsets that reach 2^32, the 24-output slice kernel ptxas 12.8-13.0 miscompiles (compute_capability.12.0.evidence_unroll_openfold3). Seen with this lever on the RTX 5090: a real input of 2048 tokens (gapdh x6) did not compile, ptxas exited with signal 11; without the lever the same input runs.",
+    "evidence_dit_flat": "dit_flat: the diffusion token transformer's step over operands prepared once per sample (each block's weights as the kernels take them, each block's pair logits as an array of its own, the conditioning projections of all blocks as two products per step), on any hardware. Found by comparing the attributed kernel profiles of the two weight sets on the RTX 5090: with the OpenFold3 step rewritten this way its token transformer took 0.376 s in 46 400 kernels at 128 tokens and 1.25 s at 512, the AlphaFold 3 one (stacks unrolled by diffusion_unroll, dit_cond_merge, dit_gemm) 0.410 s in 51 300 kernels and 1.36 s: XLA shares the weight slices, the q | k | v | gate concatenations and the six pair-logit projections between the four steps of a loop iteration but leaves them in the loop (50 times per seed). Seams: fpf/diffusion_hoist.py's transformer on the google-deepmind tree (precompute / step), the kit's HOIST_LOGITS on the ColabFold tree (OpenFold3: per-block pair LayerNorm; AlphaFold 3 weights: a precompute call of the lever's own). Not bit-identical (two conditioning products instead of 96), the class of dit_cond_merge. Measured with AlphaFold 3 weights on compute capability 12.0, 8.9, 8.6, 12.1 (compute_capability.<cc>.evidence_dit_flat); with OpenFold3 weights in compute_capability.<cc>.evidence_openfold3 and evidence_validated_colabfold.",
+    "evidence_of3_hoist_bound": "OF3_HOIST_MAX_TOKENS, OpenFold3 weights on alphafold3-colabfold 3.1.7, fullFold CLI, synthetic inputs on a 64-token grid, one seed of 5 samples after the compiling one, seconds per seed. Without a bound the optimized set fitted less than the kit levers alone on five of eight cards (largest size optimized / kit levers: RTX 5090 2752 / 3008, RTX 5080 1792 / 1984, RTX 4070 SUPER and RTX 4070 1344 / 1408; RTX 4090 and RTX 3090 Ti 2304 / 2176, RTX 4070 Ti SUPER 1728 / 1664). Leaving one lever out at 2816 tokens on the RTX 5090: only without of3_logits_hoist does the program fit (216.0 s); without any one of dit_flat, dit_cond_merge, dit_gemm, dit_rowshared, atom_rows, msa_rows, atom_keys, diffusion_unroll, pairfuse or template_dedup it asks for the same 25.7 GiB buffer and fails. The cost is the resident pair logits of the token transformer (24 blocks x 16 heads x N^2 float32: 12 GiB at 2816 tokens); with only the atom logits hoisted the set runs to 3008 tokens on that card. Largest size with the logits resident / first size that failed, and the memory XLA may use: RTX 5090 2752 / 2816 at 30.72 GiB, RTX 5080 1792 / 1856 at 14.87, RTX 4090 2304 / 2368 at 22.90, RTX 3090 Ti 2304 / 2368 at 22.92, RTX 4070 Ti SUPER 1728 / 1792 at 14.96, RTX 4070 SUPER and RTX 4070 1344 / 1408 at 10.99. The bound k * sqrt(GiB - r) is set between the two on every card: mem540res4.6 gives 2310 tokens on the 24 GB cards, 1738 on the RTX 4070 Ti SUPER and 1365 on the 12 GB cards; the 12.0 cards fit more per GiB (the RTX 5080 runs 1792 tokens where the RTX 4070 Ti SUPER fails), so 12.0 has mem526res3.2 (2760 tokens on the RTX 5090, 1796 on the RTX 5080). The 8.0, 9.0 and 12.1 cards take the default unmeasured (3161 tokens on the A100, 4643 on the H100). With the bound, largest size and seconds at the last size with the logits resident / the first without: RTX 5090 3008 (2752: 173.1, 2816: 216.4, 3008: 262.2; kit levers 280.0 at 2816 and 328.1 at 3008), second RTX 5090 3008 (173.4 / 216.8, 3008: 261.3), RTX 5080 1984 (1792: 106.9, 1856: 148.0, 1984: 170.7; kit levers 225.2 at 1984), RTX 4090 2432 (2304: 147.4, 2368: 210.4, 2432: 223.0), RTX 3090 Ti 2368 (2304: 210.8, 2368: 269.8), RTX 4070 Ti SUPER 1792 (1728: 134.4, 1792: 182.0), RTX 4070 SUPER 1536 (1344: 99.7, 1408: 131.3, 1536: 160.5; kit levers 168.9 at 1408), RTX 4070 1536 (1344: 115.6, 1408: 144.9, 1536: 176.9; kit levers 184.1 at 1408). Every size that ran before runs at the time it had; on every card the optimized set now fits at least what the kit levers fit. A bound one grid step lower (mem530res4.8) cost 19-31 % at each card's last size with the logits resident (RTX 5090 at 2752 tokens: 207.3 s against 173.7 s) and was not kept. Sizes between the grid points were not measured."
+  },
+  "compute_capability": {
+    "8.0": {
+      "triattn_xla": {
+        "bridge_ahead": [
+          "cuda_80"
+        ],
+        "x_vs_pallas_core": 1.87,
+        "evidence": "NVIDIA A100-SXM4-40GB: the kit's CUDA row cuda_80 of triattn_xla is 1.75-2.3x faster per call than the Pallas row (pair stack attention, 4 heads x 32, key mask) at 512-2048 tokens (4.7 against 10.0 ms at 1024); the provider's bridge cell lists only the Triton cubins, which are not ahead of Pallas. Per seed with the row named (AlphaFold 3 weights): 1.035x at 512, 1.10x at 1024, 1.24x at 2048 tokens; OpenFold3 weights 1.09x at 1024. Output differs from the Pallas row at bf16 rounding (max 7.8e-3 on unit-variance inputs)"
+      },
+      "levers": [
+        "pairfuse",
+        "diffusion_unroll",
+        "template_dedup",
+        "of3_logits_hoist",
+        "atom_keys",
+        "dit_rowshared",
+        "triattn_rows",
+        "dit_cond_merge",
+        "dit_gemm",
+        "dit_flat",
+        "msa_rows",
+        "atom_rows"
+      ],
+      "settings": {
+        "DIT_MIN_TOKENS": "1024",
+        "UNROLL": "1024:full,mem400:full,*:inner",
+        "LAUNCH_TRANSITION": "",
+        "LAUNCH_TRIMUL": "",
+        "OF3_HOIST_MAX_TOKENS": "mem604res8.3,mem540res0.7"
+      },
+      "evidence": "NVIDIA A100-SXM4-40GB (40 GB, 108 SMs), AlphaFold 3 weights on the google-deepmind tree, synthetic inputs, per seed, 3 seeds, every A/B run twice (off / on in the same pass). Starting point: the package defaults with the kit's compiled kernels (triattn_xla, trimul_xla) serving, 2.24 / 1.99 / 1.78 / 1.55 / 1.46 / 1.37 / 1.46x over the kit levers alone at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens. dit_rowshared per pass: 64: 0.997 / 0.997, 128: 0.995 / 0.982, 256: 1.011 / 1.021, 512: 1.006 / 1.004, 1024: 1.030 / 1.030, 1536: 1.024 / 1.024, 2048: 1.024 / 1.024; both passes at 2 % or more from 1024 tokens, hence DIT_MIN_TOKENS 1024. UNROLL 1024:full,mem400:full,*:inner (resolves to 2494 tokens on this card): 1536: 1.058 / 1.059, 2048: 1.050 / 1.050; with dit_rowshared 1536: 1.085 / 1.086, 2048: 1.075 / 1.076. LAUNCH_TRANSITION and LAUNCH_TRIMUL empty (the kit's own launch of both kernels instead of the defaults' numbers): transition 512: 1.003 / 1.003, 1024: 0.991 / 1.000; triangle multiplication 512: 1.004 / 0.999, 1024: 1.003 / 0.995; the other launch variants tried were 0.989-1.003x. Where the speed is the same the entry stays with the kit's launch. Not taken: ATOM_KEYS=window (256: 1.011 / 1.020, 512: 1.015 / 1.011, 1024: 1.005 / 1.005, 1536: 1.003 / 1.003, 2048: 1.003 / 1.003), LAUNCH_ROWATTN bq=128 (256: 1.005 / 1.004, 512: 1.003 / 1.004, 1024: 1.001 / 1.000, 1536: 0.999 / 1.000, 2048: 1.000 / 0.997), and the Pallas rows instead of the kit's compiled kernels (triangle attention 64: 1.019 / 1.019, 128: 1.009 / 1.006, 256: 0.986 / 0.992, 512: 0.937 / 0.943, 1024: 0.882 / 0.882; triangle multiplication 64: 1.001 / 1.003, 128: 0.999 / 1.000, 256: 1.012 / 1.011, 512: 1.002 / 1.000, 1024: 0.999 / 1.000). The entry as a whole against the defaults without it: 0.74 -> 0.74 s / 1.15 -> 1.13 s / 2.29 -> 2.25 s / 6.07 -> 5.97 s / 22.29 -> 21.66 s / 57.13 -> 52.52 s / 109.29 -> 101.66 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (0.997 / 1.015 / 1.021 / 1.018 / 1.029 / 1.088 / 1.075x; lowest single pass 0.996x); above: 2304 tokens 150.1 -> 140.3 s (1.070x), 2560 tokens 195.0 -> 191.1 s (1.021x), 2816 tokens 246.8 -> 241.8 s (1.020x), each fits. 25 real inputs of 128-1216 tokens (2 seeds x 5 samples), the entry against the kit levers alone: 1.61x over the set (1.64x on the 13 inputs with a mean pLDDT of 80 or more), median CA deviation 0.08 A there against 0.53 A between two seeds, inputs above their seed-to-seed distance 0.",
+      "dit_gemm": {
+        "by_cores": {
+          "108": {
+            "glu": [
+              [
+                320,
+                null
+              ],
+              [
+                2560,
+                "128,32,64,4,3"
+              ]
+            ]
+          }
+        },
+        "evidence": "Tiles: tools/sweep_dit_gemm.py on the NVIDIA A100-SXM4-40GB (108 SMs), tools/make_dit_gemm_table.py. The sweep's table had a tile for most row counts (each faster per call than cuBLAS or tokamax's own SwiGLU tile), but per seed (AlphaFold 3 weights, off / on run twice, 3 seeds) the whole table gave 64: 0.997 / 0.995, 128: 1.018 / 0.980, 256: 1.021 / 1.018, 512: 1.023 / 1.022, 1024: 1.004 / 1.005, 1536: 1.004 / 0.998, 2048: 1.000 / 1.000. Cells are kept only for a row range that gains 2 % per seed in both passes at a measured size and is nowhere more than 1 % slower: the table serves 65-512 tokens and cuBLAS serves the rest as before. The entry with the kept cells against the defaults, per pass: 64: 0.996 / 0.997, 128: 1.014 / 1.017, 256: 1.020 / 1.021, 384: 1.027 / 1.019, 512: 1.017 / 1.018, 1024: 1.030 / 1.028. A per-call sweep is not enough for this table: every cell needs the per-seed check."
+      },
+      "evidence_openfold3": "OpenFold3 weights on alphafold3-colabfold 3.1.7, fullFold CLI, synthetic inputs, 3 seeds per pass (median of the steady seeds; 64-1024 tokens run twice): NVIDIA A100-SXM4-40GB, the build's default levers as they were against the package defaults: 1.31 -> 0.84 s / 1.74 -> 1.17 s / 3.06 -> 2.28 s / 7.33 -> 6.06 s / 24.39 -> 22.38 s / 57.35 -> 55.37 s / 109.76 -> 107.77 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.550 / 1.493 / 1.343 / 1.210 / 1.090 / 1.036 / 1.018x); the package defaults against this entry: 0.84 -> 0.85 s / 1.17 -> 1.15 s / 2.29 -> 2.24 s / 6.09 -> 6.00 s / 22.45 -> 21.81 s / 55.41 -> 54.01 s / 107.73 -> 105.56 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (0.996 / 1.015 / 1.022 / 1.014 / 1.029 / 1.026 / 1.021x).",
+      "evidence_of3_hoist": "OF3_HOIST_MAX_TOKENS mem604res8.3,mem540res0.7 (the smaller of the two applies), NVIDIA A100-SXM4-40GB, OpenFold3 weights, synthetic inputs on a 64-token grid, one seed of 5 samples after the compiling one: the bound resolves to 3336 tokens. Largest size: kit levers 3456, default set without a bound 3328, default set 3456. Seconds per seed: 3328 tokens (logits resident) 362.7, 3392 (computed in the step) 445.1, 3456 463.1; kit levers at 3456 819.2. The default bound (mem540res4.6, 3161 tokens) would give up the resident logits at 3200-3328 tokens, which fit; the second term keeps the bound at or below the 9.0 line on a card with more memory."
+    },
+    "8.6": {
+      "tiles": {
+        "source": "RTX 3090 Ti bf16 sweep (jax 0.10.2, tools/sweep_tiles.py): full grid at 256-1024, finalists 3 x 31 calls at 256-1024 in steps of 128, timing-only at 1408-2560",
+        "trimul": {
+          "t1": 64,
+          "w1": 4,
+          "s1": 2,
+          "t2": 64,
+          "w2": 4,
+          "s2": 2,
+          "ein": "xla"
+        },
+        "attn_default": {
+          "t1": 64,
+          "w1": 4,
+          "t2": 64,
+          "w2": 4,
+          "bq": 64,
+          "bk": 32,
+          "wa": 4,
+          "sa": 2
+        },
+        "attn_by_n": {
+          "896-1408/128": {
+            "bq": 128,
+            "bk": 32,
+            "sa": 3
+          },
+          "1536-5120/64": {
+            "bk": 64
+          },
+          "1536-5120/128": {
+            "bq": 128,
+            "bk": 64
+          }
+        }
+      },
+      "settings": {
+        "UNROLL": "1024:full,mem400:full,*:inner",
+        "DIT_MIN_TOKENS": "512",
+        "ATOM_KEYS": "window"
+      },
+      "evidence": "8.6 tile rows, RTX 3090 Ti, 25 real inputs against the kit levers on the safe rows: 1.51x; inputs with pLDDT >= 80 deviate by 0.09 A (median, whole chain) against 0.53 A between seeds",
+      "triattn_xla": {
+        "by_cc": {
+          "arch": "sm_80",
+          "order": [
+            "cuda_80"
+          ],
+          "rules": {
+            "cuda_80": {
+              "auto_head_dims": [
+                32
+              ],
+              "min_S": 400,
+              "masked": {
+                "min_S": 400,
+                "why": "RTX 3090 Ti, per seed against the Pallas row (AlphaFold 3 weights, 3 seeds, run twice): 512 tokens 8.14 -> 7.93 s, 768 17.87 -> 16.96 s, 1024 31.96 -> 29.43 s; per call faster than the Pallas row from 384 tokens"
+              },
+              "why": "head_dim 32 (the pair stack) measured on the RTX 3090 Ti only"
+            }
+          },
+          "rows_doc": "cuda_80 = the kit's sm_80 CUDA kernel (mma.sync / ldmatrix / cp.async ring) built by af3-faster as bin/cuda/sm_80_2x128 (tools/build_triattn_variant.py): one geometry for every size, 2 pair rows x 128 queries per CTA in 49.5 KB (two CTAs per SM), row sums by arithmetic with the bf16 pack at the end of the exponentials' phase, the pair bias streamed as bf16; below min_S the provider's own row serves"
+        },
+        "by_cc_replace": true,
+        "cells_from": "8.0",
+        "bridge_ahead": [
+          "cuda_80"
+        ],
+        "x_vs_pallas_core": 1.3,
+        "evidence": "RTX 3090 Ti: the kit's sm_80 CUDA row cuda_80 (sm_80 code, unmodified) per call against the Pallas row with its layout copies (pair stack attention, 4 heads x 32, key mask): 1.1x at 256, 1.13x at 320, 1.24x at 384, 1.13x at 448, 1.3-1.35x at 512-1280, 1.55x at 1536, 1.5x at 2048 tokens (equal at 128, 2.4x slower at 64); the sm_86 geometries tried (2 or 4 rows x 64 or 128 queries per CTA, 1-2 CTAs per SM) add at most 7-10 % per call at 768-1280 tokens and nothing above, so the kit's library is used as it is. Per seed (AlphaFold 3 weights, fast mode, 3 seeds, interleaved off / on / off / on): 1536 tokens 98.04 / 98.03 s -> 87.24 / 87.26 s (1.124x); 1280 tokens 62.74 / 62.86 -> 62.04 / 62.16 s (1.011x); 768, 1024 and 512 tokens 1-2 % slower with the row, which is why min_S is 1280. Output differs from the Pallas row at bf16 rounding (max 7.8e-3 on unit-variance inputs); on the synthetic 1280 / 1536-token inputs (pLDDT ~30, no confident residues) on-against-off CA RMSD (median 8.3 / 18.6 A) is below the seed-to-seed RMSD of the same inputs (29 / 51 A); no real input of this size was available on the card (2x128 build): the row is af3-faster's 2 x 128 build of the kernel as sm_80 code (bin/cuda/sm_80_2x128) and serves from 400 tokens (the kit's library: from 1280). RTX 3090 Ti card ceiling (mma.sync m16n8k16 bf16, no memory traffic): 174 TFLOPS on 84 SMs. Per call, ms, Pallas row / the kit's library / this build: 384 tokens 0.445 / 0.582 / 0.397, 512 0.968 / 1.161 / 0.819, 768 3.228 / 3.427 / 2.482, 1024 7.590 / 7.848 / 5.637, 1280 14.64 / 15.03 / 10.71, 1536 25.15 / 19.79 / 18.75, 2048 60.43 / 46.59 / 46.68. Accuracy against a float64 reference as the kit's library (max error 0.0103, RMS 0.0013). Per seed, 3 seeds, the default with the kit's library from 1280 tokens against this build from 400, run twice, AlphaFold 3 weights: 512 8.145 / 8.136 -> 7.937 / 7.916 s (1.026x), 768 17.867 / 17.863 -> 16.961 / 16.958 s (1.053x), 1024 31.937 / 31.974 -> 29.416 / 29.436 s (1.086x), 1280 53.323 / 53.230 -> 47.975 / 48.091 s (1.109x, the kit's library on the default side), 1536 75.633 / 75.677 -> 74.262 / 74.374 s (1.018x). OpenFold3 weights: 512 8.19 / 8.16 -> 7.97 / 7.97 s (1.026x), 768 17.99 / 17.93 -> 17.03 / 17.03 s (1.055x), 1024 32.35 / 32.21 -> 29.79 / 29.72 s (1.085x), 1280 53.87 / 53.79 -> 48.59 / 48.70 s (1.107x). The card runs at its default 450 W power limit."
+      },
+      "evidence_unroll": "UNROLL 1024:full,mem400:full,*:inner (diffusion head fully unrolled above 1024 tokens while 400 * sqrt(GiB XLA may use) holds the token count): per seed against the nested stacks only, off / on run twice with 3 seeds, RTX 3090 Ti 1.044x at 1152 and 1280 tokens, 1.041x at 1536, 1.04x at 1792, 1.037x at 2048; 7 real inputs of 1088-2240 tokens: 1.03-1.04x, mean CA deviation 0.00-0.17 A against 0.34-39 A between seeds, none above its seed spread. Fully unrolled, the card's largest bucket runs out of memory (2304 tokens on 24 GB), hence the bound by memory: with it the plan resolves to 1915 tokens on this card and the largest bucket runs as before",
+      "levers": [
+        "pairfuse",
+        "diffusion_unroll",
+        "template_dedup",
+        "of3_logits_hoist",
+        "atom_keys",
+        "dit_rowshared",
+        "triattn_rows",
+        "dit_cond_merge",
+        "dit_gemm",
+        "dit_flat",
+        "msa_rows",
+        "atom_rows"
+      ],
+      "evidence_dit": "dit_rowshared from 1280 tokens (DIT_MIN_TOKENS), RTX 3090 Ti, AlphaFold 3 weights, per seed off / on run twice with 3 seeds: 1.026x at 1280 (59.53 / 59.24 -> 57.82 / 57.96 s), 1.024x at 1536, 1.019x at 2048. Real inputs, 2 seeds: gapdh_x4 62.35 -> 60.99 s, hspa8_x2 61.53 -> 60.15 s, hsp90aa1_x2 76.17 -> 74.30 s, gapdh_x6 166.10 -> 162.52 s (1.02-1.03x); mean CA deviation 0.02-0.14 A against 0.34-39.5 A between seeds, none above its seed spread. The 128-wide query block (LAUNCH_ROWATTN bq=128) changes nothing on 8.6 or 8.9 (704-1856 tokens, output bit-identical, same time): the row-shared core does not serve the pair attention there",
+      "evidence_dit_below_1280": "DIT_MIN_TOKENS 768, RTX 3090 Ti, AlphaFold 3 weights, per seed off / on run twice with 3 seeds: 512 tokens 9.64 / 9.68 -> 9.54 / 9.56 s (1.012x, below the 2 % rule), 768 20.73 / 20.72 -> 20.31 / 20.29 s (1.021x), 1024 36.05 / 36.14 -> 35.34 / 35.37 s (1.021x), 1152 47.71 / 47.76 -> 46.79 / 46.76 s (1.021x). Real inputs of 732-1210 tokens, 2 seeds (hsp90aa1, app, ar, pik3ca, egfr): 1.02x on each, mean CA deviation 0.05-0.65 A against 3.5-43 A between seeds, none above its seed spread; 832 / 896 / 960 tokens: 1.022x / 1.019x / 1.026x",
+      "dit_gemm": {
+        "by_cores": {
+          "84": {
+            "qkvg": [
+              [
+                320,
+                "64,128,64,4,3"
+              ],
+              [
+                640,
+                "128,64,32,4,3"
+              ],
+              [
+                10240,
+                "128,128,32,4,3"
+              ]
+            ],
+            "out": [
+              [
+                320,
+                null
+              ],
+              [
+                640,
+                "64,128,32,4,3"
+              ],
+              [
+                1280,
+                "128,128,32,4,3"
+              ],
+              [
+                1920,
+                "128,64,32,4,3"
+              ],
+              [
+                10240,
+                "128,128,32,4,3"
+              ]
+            ],
+            "trans": [
+              [
+                320,
+                "64,64,64,4,3"
+              ],
+              [
+                640,
+                "64,128,32,4,3"
+              ],
+              [
+                1280,
+                null
+              ],
+              [
+                2560,
+                "128,64,32,4,3"
+              ],
+              [
+                10240,
+                "128,128,32,4,3"
+              ]
+            ],
+            "glu": [
+              [
+                320,
+                "128,64,32,4,3"
+              ],
+              [
+                640,
+                "64,64,32,4,3"
+              ],
+              [
+                1280,
+                "128,64,32,4,3"
+              ],
+              [
+                1920,
+                "128,32,32,4,3"
+              ],
+              [
+                3840,
+                "128,64,32,4,3"
+              ]
+            ]
+          }
+        },
+        "evidence": "Tiles: tools/sweep_dit_gemm.py on each card (per-call time against cuBLAS and against tokamax's own SwiGLU tile), tools/make_dit_gemm_table.py. Per seed with the lever over the same set without it (AlphaFold 3 weights, off / on run twice, 3 seeds, 64 / 128 / 256 / 512 / 1024 tokens): RTX 3090 Ti 1.07 / 1.12 / 1.06 / 1.01 / 1.01x. Output against the set without it on real inputs: README, 'Output: within seed-to-seed spread'."
+      },
+      "evidence_padding": "msa_rows and atom_rows as defaults and ATOM_KEYS=window, AlphaFold 3 weights, synthetic inputs with a 33-row alignment and 8.2-8.6 atoms per token, per seed, 3 seeds. The defaults of before against the new ones, each run twice (one pass above 1024 tokens on the slowest cards): RTX 3090 Ti 0.92 -> 0.78 s / 1.59 -> 1.34 s / 3.44 -> 2.89 s / 9.55 -> 8.47 s / 36.06 -> 32.75 s / 82.09 -> 77.69 s / 164.52 -> 157.88 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.169 / 1.189 / 1.190 / 1.127 / 1.101 / 1.057 / 1.042x). Each lever on top of the one before (ladder with token_logits_hoist on, run twice): RTX 3090 Ti: msa_rows 1.028 / 1.029 / 1.029 / 1.032 / 1.029x, atom_rows 1.110 / 1.135 / 1.132 / 1.085 / 1.048x. Real inputs (2 seeds x 5 samples, alignments deeper than 512 rows, so msa_rows does nothing there), new defaults over the previous ones: RTX 3090 Ti 1.08x on 29 inputs of 128-2048 tokens, median CA deviation 0.03 A on the inputs with pLDDT >= 80 against 0.56 A between seeds (largest 0.15 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_atom_keys_window": "ATOM_KEYS=window (the atom attention reads each subset's 128-key window in place from the per-atom keys and values, extra/atom_window.py), AlphaFold 3 weights, per seed proj / window on top of token_logits_hoist + msa_rows + atom_rows, 3 seeds, each repeat of the chain: RTX 3090 Ti 64: 1.025 / 1.014, 128: 1.024 / 1.023, 256: 1.022 / 1.016, 512: 1.012 / 1.012, 1024: 1.008 / 1.003. Both repeats at 2 % or more: RTX 3090 Ti at 128; the lowest single repeat is 1.003x. Bit-identical to proj (RTX 5090 and RTX 4090, 128 and 512 tokens, and the kernel alone against the gathered path incl. inputs with fewer atoms than one key window). Hence the plan of this capability.",
+      "evidence_openfold3": "OpenFold3 weights on alphafold3-colabfold 3.1.7, fullFold CLI, synthetic inputs, 3 seeds, the chain run twice: the build's default levers as they were against dit_gemm + dit_cond_merge + dit_flat + msa_rows + atom_rows + the atom blocks' prepared step + ATOM_KEYS=window: RTX 3090 Ti 1.42 -> 0.83 s / 2.20 -> 1.31 s / 4.15 -> 2.81 s / 10.32 -> 8.32 s / 36.73 -> 32.62 s at 64 / 128 / 256 / 512 / 1024 tokens (1.699 / 1.683 / 1.478 / 1.241 / 1.126x); the key window over the gathered keys per pass 64: 0.944 / 0.952, 128: 0.978 / 1.057, 256: 1.004 / 1.078, 512: 0.996 / 1.001, 1024: 0.999 / 1.007.",
+      "evidence_dit_flat": "dit_flat as a default, AlphaFold 3 weights on the google-deepmind tree, synthetic inputs, per seed, 3 seeds: the defaults without it against the defaults with it, each run twice (one pass at the sizes of the slowest cards): RTX 3090 Ti 0.78 -> 0.71 s / 1.33 -> 1.26 s / 2.89 -> 2.79 s / 8.46 -> 8.26 s / 32.81 -> 32.14 s / 78.18 -> 76.11 s / 155.51 -> 156.87 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.093 / 1.056 / 1.037 / 1.024 / 1.021 / 1.027 / 0.991x; lowest single pass 0.991x). Real inputs (2 seeds x 5 samples), defaults with it over defaults without: RTX 3090 Ti 1.03x on 29 inputs of 128-2048 tokens, median CA deviation 0.02 A on the inputs with pLDDT >= 80 against 0.56 A between seeds (largest 0.17 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_dit_below_768": "DIT_MIN_TOKENS 512, NVIDIA RTX A6000 (48 GB, 84 SMs), the default set with the bound at 768 (lever off) against 0 (on), 3 seeds, two passes, seconds per seed. AlphaFold 3 weights: 512 tokens 10.69 / 10.73 -> 10.46 / 10.49 s (1.022 / 1.023x), 640 16.36 / 16.43 -> 15.76 / 15.73 s (1.038 / 1.045x); OpenFold3 weights: 512 10.76 / 10.81 -> 10.54 / 10.58 s (1.021 / 1.022x), 640 16.55 / 16.58 -> 15.95 / 15.88 s (1.037 / 1.044x). On the RTX 3090 Ti the lever gave 1.012x at 512 tokens, so the lower bound gains 2 % on one 8.6 card and is not slower on the other.",
+      "evidence_a6000": "Second 8.6 card, NVIDIA RTX A6000 (46068 MiB, 84 SMs), fullFold's default memory reservation (all six configurations run at 512 tokens), synthetic inputs, seconds per seed. The default set with one lever left out, change at 1024 / 2048 tokens, AlphaFold 3 then OpenFold3 weights (full set: 41.4 / 193.7 s, 42.1 / 201.7 s; repeated: -0.4 / -0.2 %, -0.4 / +0.1 %): pairfuse +10.9 / +9.1, +9.9 / +8.7 %; diffusion_unroll +9.6 / +6.2, 0.0 / +0.2 %; template_dedup +5.8 / +6.9, +5.9 / +6.9 %; of3_logits_hoist +0.3 / 0.0, +34.7 / +24.9 %; atom_keys +2.3 / +0.9, +2.9 / +1.4 %; dit_rowshared +3.5 / +2.9, +3.4 / +3.0 %; triattn_rows 0.0 / +32.1, +0.2 / +30.8 % (its CUDA row serves from 1280 tokens); dit_cond_merge -0.1 / 0.0, 0.0 / +0.1 %; dit_gemm -0.1 / -0.2, -0.1 / +0.1 %; dit_flat +1.8 / +1.5, +3.3 / 0.0 %; msa_rows +2.4 / +1.3, +2.4 / +1.7 %; atom_rows +4.6 / +1.6, +4.5 / +1.9 %. No lever makes this card slower."
+    },
+    "8.9": {
+      "settings": {
+        "UNROLL": "1024:full,mem400:full,*:inner",
+        "DIT_MIN_TOKENS": "1024",
+        "ATOM_KEYS": "window",
+        "PAIR_RAGGED": "1",
+        "DITGEMM_RAGGED": "1",
+        "DITATTN_RAGGED": "1"
+      },
+      "evidence": "UNROLL 1024:full,mem400:full,*:inner (diffusion head fully unrolled above 1024 tokens while 400 * sqrt(GiB XLA may use) holds the token count): per seed against the nested stacks only, off / on run twice with 3 seeds, RTX 4070 Ti SUPER 1.051x at 1152 and 1280 tokens, 1.046x at 1536; 5 real inputs of 1088-1472 tokens: 1.04-1.05x, mean CA deviation 0.00-0.17 A against 0.34-39 A between seeds, none above its seed spread. Fully unrolled, the card's largest bucket runs out of memory (1664 tokens on 16 GB), hence the bound by memory: with it the plan resolves to 1547 tokens on this card and the largest bucket runs as before. RTX 4070 SUPER (12 GB, plan resolves to 1326 tokens): 1.061x at 1152 tokens, 1.059x at 1280 (6 of 7 runs; one at 0.94x without a warning in its log), largest bucket 1408 on the nested stacks as before. RTX 4070 (12 GB): 1.050x at 1152 and 1.049x at 1280 tokens (off / on twice, 3 seeds), largest bucket 1408. Not measured on the RTX 4090; the kernel tile table of 8.9 stays the kit's",
+      "triattn_xla": {
+        "by_cc": {
+          "arch": "sm_80",
+          "order": [
+            "cuda_80"
+          ],
+          "rules": {
+            "cuda_80": {
+              "auto_head_dims": [
+                32
+              ],
+              "min_S": 400,
+              "masked": {
+                "min_S": 400,
+                "why": "per seed against the Pallas row (AlphaFold 3 weights, 3 seeds, run twice): RTX 4090 512 tokens 4.98 -> 4.83 s, 768 11.61 -> 10.95 s, 1024 20.76 -> 19.02 s, 1280 35.36 -> 31.82 s; RTX 4070 SUPER 512 11.22 -> 11.14 s, 768 25.21 -> 24.83 s, 1024 45.80 -> 44.79 s, 1280 76.07 -> 73.65 s; RTX 4090 real inputs at 448 tokens 4.16 -> 4.08 s, at 384 tokens (row not used) unchanged"
+              },
+              "why": "head_dim 32 (the pair stack) measured on the RTX 4090, 4070 Ti SUPER and 4070 SUPER"
+            }
+          },
+          "rows_doc": "cuda_80 = the kit's sm_80 CUDA kernel (mma.sync / ldmatrix / cp.async ring) built by af3-faster as bin/cuda/sm_80_2x128 (tools/build_triattn_variant.py): one geometry for every size, 2 pair rows x 128 queries per CTA in 49.5 KB (two CTAs per SM), row sums by arithmetic with the bf16 pack at the end of the exponentials' phase, the pair bias streamed as bf16; below min_S the provider's own row serves"
+        },
+        "by_cc_replace": true,
+        "cells_from": "8.0",
+        "bridge_ahead": [
+          "cuda_80"
+        ],
+        "x_vs_pallas_core": 1.25,
+        "evidence": "the kit's sm_80 CUDA row cuda_80 on 8.9, per seed against the default set without it (AlphaFold 3 weights, fast mode, 3 seeds, off / on run twice). RTX 4090: 1.085x at 1408 tokens (53.00 / 54.10 -> 48.85 / 49.86 s), 1.106x at 1536, 1.13x at 1792 (97.57 / 96.85 -> 86.00 / 86.15 s), 1.140x at 2048 (142.41 / 141.67 -> 124.28 / 124.97 s); 2304 tokens runs only with the row (176.1 / 176.7 s, out of memory without); 1280 within noise. RTX 4070 Ti SUPER (16 GB): 1.00x at 1408 (88.69 / 89.05 -> 88.79 / 88.94 s) and 1536 (108.83 / 108.30 -> 108.87 / 107.74 s). RTX 4070 SUPER (12 GB): 1.00x at 1408 (115.29 -> 115.53 s), 0.96x at 512, 1024 and 1280, hence min_S 1408. Real inputs on the RTX 4090, 2 seeds: hsp90aa1_x2 (1472-token bucket) 67.21 -> 54.62 s (1.23x), gapdh_x6 (2048) 140.16 -> 122.97 s (1.14x), CA deviation 0.44 and 0.73 A against 5.6 and 32 A between seeds; gapdh_x4 and hspa8_x2 (1344, below min_S) bit-identical (2x128 build): the row is af3-faster's 2 x 128 build of the kernel as sm_80 code (bin/cuda/sm_80_2x128) and serves from 400 tokens (the kit's library: from 1408, slower below on every 8.9 card). RTX 4090 card ceiling (mma.sync m16n8k16 bf16, no memory traffic): 348 TFLOPS on 128 SMs. Per call on the RTX 4090, ms, Pallas row / the kit's library / this build: 384 tokens 0.239 / 0.295 / 0.229, 512 0.503 / 0.589 / 0.426, 768 1.561 / 1.708 / 1.307, 1024 4.066 / 4.063 / 3.187, 1280 8.145 / 7.764 / 6.304, 1536 14.05 / 10.62 / 10.63, 2048 32.78 / 24.83 / 24.96; on the RTX 4070 Ti SUPER 512 1.09 / 1.36 / 0.96, 1024 8.40 / 9.63 / 7.22, 1536 28.4 / 26.6 / 23.9. The refill inside the phase (the 12.0 build) gains nothing here and is left out. Accuracy against a float64 reference as the kit's library (max error 0.0103, RMS 0.0013). Per seed, 3 seeds, the default with the kit's library from 1408 tokens against this build from 400, run twice. RTX 4090, AlphaFold 3 weights: 512 4.980 / 4.989 -> 4.827 / 4.826 s (1.032x), 768 11.586 / 11.629 -> 10.933 / 10.968 s (1.060x), 1024 20.695 / 20.832 -> 19.001 / 19.032 s (1.092x), 1280 35.357 / 35.364 -> 31.835 / 31.810 s (1.111x), 1536 50.162 / 50.419 -> 50.314 / 50.423 s (the row on both sides: equal); OpenFold3 weights: 512 5.03 / 5.06 -> 4.89 / 4.93 s (1.028x), 768 11.76 / 11.77 -> 11.19 / 11.15 s (1.053x), 1024 21.31 / 21.37 -> 19.78 / 19.67 s (1.082x), 1280 36.10 / 36.06 -> 32.94 / 32.78 s (1.098x), 1536 53.89 / 53.68 -> 53.83 / 53.55 s. RTX 4070 SUPER (12 GB), AlphaFold 3 weights: 512 11.217 / 11.213 -> 11.146 / 11.140 s (1.006x), 768 25.204 / 25.221 -> 24.846 / 24.810 s (1.015x), 1024 45.783 / 45.808 -> 44.789 / 44.796 s (1.022x), 1280 76.065 / 76.072 -> 73.652 / 73.631 s (1.032x). RTX 4090, 25 real inputs, 2 seeds: 1.00-1.24x per input (geometric mean 1.08x; 1.21-1.24x at 704, 832, 960, 1088 and 1216 tokens), no input further from the default than its own seeds are from each other. In-model the RTX 4090 runs at its 400 W power limit."
+      },
+      "levers": [
+        "pairfuse",
+        "diffusion_unroll",
+        "template_dedup",
+        "of3_logits_hoist",
+        "atom_keys",
+        "dit_rowshared",
+        "triattn_rows",
+        "dit_cond_merge",
+        "dit_gemm",
+        "dit_flat",
+        "msa_rows",
+        "atom_rows"
+      ],
+      "evidence_dit": "dit_rowshared from 1280 tokens (DIT_MIN_TOKENS), AlphaFold 3 weights, per seed off / on run twice with 3 seeds: RTX 4090 1.077x at 1280 (43.56 / 43.28 -> 40.74 / 39.88 s), 1.071x at 1536, 1.054x at 2048; RTX 4070 Ti SUPER 1.030x at 1280 (71.54 / 71.55 -> 69.44 / 69.42 s), 1.037x at 1536; RTX 4070 SUPER 1.040x at 1280 (88.14 / 88.12 -> 84.71 / 84.74 s); RTX 4070 1.030x at 1280 (101.76 / 101.78 -> 98.82 / 98.79 s). Real inputs on the RTX 4090 with the CUDA row, 2 seeds (hspa8_x2, gapdh_x4, hsp90aa1_x2, gapdh_x6): 1.04-1.32x over the default set without both, mean CA deviation 0.02-0.73 A against 0.33-39 A between seeds, none above its seed spread. Below 1280 tokens: evidence_dit_below_1280",
+      "evidence_dit_below_1280": "DIT_MIN_TOKENS 1024, AlphaFold 3 weights, per-seed speed-up off / on run twice with 3 seeds at 512 / 768 / 1024 / 1152 tokens: RTX 4090 1.00 / 1.007 / 1.013 / 1.050x, RTX 4070 Ti SUPER 1.013 / 1.014 / 1.033 / 1.035x, RTX 4070 SUPER 1.016 / 1.016 / 1.042 / 1.041x, RTX 4070 1.009 / 1.031 / 1.030 / 1.029x. Never slower; from 1024 tokens three of the four cards gain 3-4 % (the RTX 4090 1.3 %), below it only the RTX 4070 at 768 passes the 2 % rule. Real inputs of 732-1210 tokens on the RTX 4090, 2 seeds (hsp90aa1, app, ar, pik3ca, egfr): 1.01x at 768-960, 1.03x at 1088, 1.04x at 1216; mean CA deviation 0.04-1.95 A against 3.4-43 A between seeds, none above its seed spread (the top-ranked sample of app, pLDDT 60, moves 18.7 A against 14.0 A between seeds)",
+      "evidence_fill": "Blank cells, AlphaFold 3 weights, off / on run twice with 3 seeds. CUDA row (test copy with min_S 1280 for the 1280-token cells): RTX 4070 Ti SUPER 1280 70.36 / 68.79 -> 72.10 / 71.93 s (0.97x), 1664 131.31 / 133.31 -> 131.30 / 131.26 s (1.01x); RTX 4070 1280 98.84 / 98.80 -> 102.30 / 102.37 s (0.97x), 1408 128.11 / 128.17 -> 126.10 / 126.11 s (1.016x): min_S 1408 holds. dit_rowshared at the largest bucket: RTX 4070 Ti SUPER 1664 1.033x, RTX 4070 SUPER 1408 1.038x, RTX 4070 1408 1.033x",
+      "dit_gemm": {
+        "by_cores": {
+          "46": {
+            "qkvg": [
+              [
+                640,
+                null
+              ],
+              [
+                1280,
+                "64,128,32,4,3"
+              ],
+              [
+                1920,
+                "128,128,32,4,3"
+              ],
+              [
+                2560,
+                "128,64,32,4,3"
+              ],
+              [
+                3840,
+                "128,128,32,4,3"
+              ],
+              [
+                5120,
+                null
+              ],
+              [
+                7040,
+                "64,128,64,4,3"
+              ]
+            ],
+            "out": [
+              [
+                320,
+                "64,128,64,4,3"
+              ],
+              [
+                640,
+                "64,64,32,4,3"
+              ],
+              [
+                1280,
+                "128,64,32,4,3"
+              ],
+              [
+                1920,
+                "64,128,32,4,3"
+              ],
+              [
+                3840,
+                "128,128,32,4,3"
+              ],
+              [
+                5120,
+                "128,64,32,4,3"
+              ],
+              [
+                7040,
+                "64,128,64,4,3"
+              ]
+            ],
+            "trans": [
+              [
+                320,
+                null
+              ],
+              [
+                640,
+                "64,64,64,4,3"
+              ],
+              [
+                1280,
+                "128,64,32,4,3"
+              ],
+              [
+                3840,
+                "128,128,32,4,3"
+              ],
+              [
+                5120,
+                "64,128,64,4,3"
+              ],
+              [
+                7040,
+                "128,64,64,4,3"
+              ]
+            ],
+            "glu": [
+              [
+                320,
+                "64,64,64,4,3"
+              ],
+              [
+                2560,
+                "128,32,32,4,3"
+              ]
+            ]
+          },
+          "56": {
+            "qkvg": [
+              [
+                640,
+                "64,64,32,4,3"
+              ],
+              [
+                1920,
+                null
+              ],
+              [
+                3840,
+                "128,128,32,4,3"
+              ],
+              [
+                5120,
+                "32,128,32,4,3"
+              ],
+              [
+                7040,
+                "128,64,32,4,3"
+              ]
+            ],
+            "out": [
+              [
+                320,
+                "64,32,32,4,3"
+              ],
+              [
+                640,
+                "32,64,32,4,3"
+              ],
+              [
+                1280,
+                "64,64,32,4,3"
+              ],
+              [
+                1920,
+                "64,64,64,4,3"
+              ],
+              [
+                2560,
+                "64,64,32,4,3"
+              ],
+              [
+                3840,
+                "64,64,64,4,3"
+              ],
+              [
+                5120,
+                "128,64,64,4,3"
+              ],
+              [
+                7040,
+                "128,128,32,4,3"
+              ]
+            ],
+            "trans": [
+              [
+                640,
+                "64,32,32,4,3"
+              ],
+              [
+                1280,
+                "64,64,64,4,3"
+              ],
+              [
+                1920,
+                null
+              ],
+              [
+                3840,
+                "64,64,64,4,3"
+              ],
+              [
+                5120,
+                "64,128,64,4,3"
+              ],
+              [
+                7040,
+                "64,128,32,4,3"
+              ]
+            ],
+            "glu": [
+              [
+                320,
+                "64,32,32,4,3"
+              ],
+              [
+                640,
+                "64,32,64,4,3"
+              ],
+              [
+                1920,
+                "128,32,32,4,3"
+              ],
+              [
+                2560,
+                "64,32,64,4,3"
+              ],
+              [
+                3840,
+                null
+              ],
+              [
+                5120,
+                "128,32,32,4,3"
+              ]
+            ]
+          },
+          "66": {
+            "qkvg": [
+              [
+                320,
+                "64,128,32,4,3"
+              ],
+              [
+                1920,
+                null
+              ],
+              [
+                2560,
+                "128,64,32,4,3"
+              ],
+              [
+                3840,
+                "128,128,32,4,3"
+              ],
+              [
+                5120,
+                "64,64,32,4,3"
+              ],
+              [
+                7680,
+                "128,128,32,4,3"
+              ]
+            ],
+            "out": [
+              [
+                320,
+                null
+              ],
+              [
+                640,
+                "128,64,32,4,3"
+              ],
+              [
+                1280,
+                null
+              ],
+              [
+                1920,
+                "64,128,32,4,3"
+              ],
+              [
+                2560,
+                null
+              ],
+              [
+                5120,
+                "64,64,64,4,3"
+              ],
+              [
+                7680,
+                "128,64,32,4,3"
+              ]
+            ],
+            "trans": [
+              [
+                320,
+                null
+              ],
+              [
+                640,
+                "64,64,32,4,3"
+              ],
+              [
+                1280,
+                "128,64,32,4,3"
+              ],
+              [
+                1920,
+                null
+              ],
+              [
+                2560,
+                "128,128,32,4,3"
+              ],
+              [
+                5120,
+                "64,64,64,4,3"
+              ],
+              [
+                7680,
+                "128,64,32,4,3"
+              ]
+            ],
+            "glu": [
+              [
+                320,
+                "64,64,64,4,3"
+              ],
+              [
+                640,
+                "128,32,32,4,3"
+              ],
+              [
+                1280,
+                "64,32,32,4,3"
+              ],
+              [
+                1920,
+                "128,32,32,4,3"
+              ],
+              [
+                2560,
+                "64,32,64,4,3"
+              ]
+            ]
+          },
+          "128": {
+            "qkvg": [
+              [
+                320,
+                "64,128,64,4,3"
+              ],
+              [
+                640,
+                "128,128,64,4,3"
+              ],
+              [
+                1280,
+                "128,128,32,8,3"
+              ],
+              [
+                1920,
+                "128,128,32,4,4"
+              ],
+              [
+                2560,
+                "128,128,32,8,3"
+              ],
+              [
+                5120,
+                "128,128,32,4,3"
+              ],
+              [
+                7680,
+                "128,128,32,4,4"
+              ],
+              [
+                10240,
+                "128,128,32,8,3"
+              ]
+            ],
+            "out": [
+              [
+                320,
+                "64,64,64,8,3"
+              ],
+              [
+                640,
+                "64,128,32,4,3"
+              ],
+              [
+                1280,
+                "64,128,64,8,4"
+              ],
+              [
+                1920,
+                "128,128,32,4,3"
+              ],
+              [
+                2560,
+                "128,128,32,8,3"
+              ],
+              [
+                3840,
+                "128,128,32,4,4"
+              ],
+              [
+                5120,
+                "128,128,32,4,3"
+              ],
+              [
+                7680,
+                "128,128,32,8,3"
+              ],
+              [
+                10240,
+                "128,128,32,4,3"
+              ]
+            ],
+            "trans": [
+              [
+                320,
+                "64,64,64,4,3"
+              ],
+              [
+                640,
+                "64,128,64,4,4"
+              ],
+              [
+                1280,
+                "128,64,64,4,3"
+              ],
+              [
+                1920,
+                "128,128,32,4,3"
+              ],
+              [
+                5120,
+                "128,128,32,8,4"
+              ],
+              [
+                7680,
+                "128,128,32,4,3"
+              ],
+              [
+                10240,
+                "128,128,32,4,4"
+              ]
+            ],
+            "glu": [
+              [
+                320,
+                "64,64,64,4,4"
+              ],
+              [
+                640,
+                "128,64,64,8,4"
+              ],
+              [
+                5120,
+                "128,64,32,4,3"
+              ]
+            ]
+          }
+        },
+        "evidence": "Tiles: tools/sweep_dit_gemm.py on each card (per-call time against cuBLAS and against tokamax's own SwiGLU tile), tools/make_dit_gemm_table.py. Per seed with the lever over the same set without it (AlphaFold 3 weights, off / on run twice, 3 seeds, 64 / 128 / 256 / 512 / 1024 tokens): RTX 4090 1.06 / 1.11 / 1.08 / 1.05 / 1.02x; RTX 4070 Ti SUPER 1.03 / 1.01 / 1.01 / 1.00 / 1.00x; RTX 4070 SUPER 1.08 / 1.05 / 1.02 / 1.01 / 1.00x; RTX 4070 1.04 / 1.04 / 1.02 / 1.01 / 1.00x. Output against the set without it on real inputs: README, 'Output: within seed-to-seed spread'."
+      },
+      "evidence_padding": "msa_rows and atom_rows as defaults and ATOM_KEYS=window, AlphaFold 3 weights, synthetic inputs with a 33-row alignment and 8.2-8.6 atoms per token, per seed, 3 seeds. The defaults of before against the new ones, each run twice (one pass above 1024 tokens on the slowest cards): RTX 4090 0.57 -> 0.52 s / 0.87 -> 0.74 s / 1.85 -> 1.56 s / 5.90 -> 5.10 s / 23.51 -> 21.35 s / 57.80 -> 53.32 s / 117.99 -> 111.07 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.099 / 1.174 / 1.183 / 1.157 / 1.101 / 1.084 / 1.062x); RTX 4070 Ti SUPER 0.82 -> 0.73 s / 1.57 -> 1.32 s / 3.62 -> 2.98 s / 11.03 -> 9.46 s / 42.11 -> 38.14 s / 105.95 -> 98.27 s at 64 / 128 / 256 / 512 / 1024 / 1536 tokens (1.117 / 1.188 / 1.214 / 1.167 / 1.104 / 1.078x); RTX 4070 SUPER 1.02 -> 0.92 s / 1.83 -> 1.56 s / 4.38 -> 3.55 s / 13.60 -> 11.49 s / 52.04 -> 46.83 s / 111.30 -> 103.08 s at 64 / 128 / 256 / 512 / 1024 / 1408 tokens (1.108 / 1.172 / 1.232 / 1.184 / 1.111 / 1.080x); RTX 4070 1.16 -> 1.03 s / 2.19 -> 1.83 s / 5.19 -> 4.27 s / 15.69 -> 13.42 s / 60.30 -> 54.87 s / 126.27 -> 117.81 s at 64 / 128 / 256 / 512 / 1024 / 1408 tokens (1.132 / 1.196 / 1.214 / 1.169 / 1.099 / 1.072x). Each lever on top of the one before (ladder with token_logits_hoist on, run twice): RTX 4090: msa_rows 1.014 / 1.026 / 1.027 / 1.029 / 1.023x, atom_rows 1.076 / 1.134 / 1.144 / 1.101 / 1.059x; RTX 4070 Ti SUPER: msa_rows 1.027 / 1.020 / 1.041 / 1.038 / 1.039x, atom_rows 1.080 / 1.147 / 1.151 / 1.099 / 1.054x; RTX 4070 SUPER: msa_rows 1.016 / 1.024 / 1.039 / 1.038 / 1.031x, atom_rows 1.091 / 1.145 / 1.178 / 1.113 / 1.065x; RTX 4070: msa_rows 1.021 / 1.025 / 1.035 / 1.040 / 1.030x, atom_rows 1.099 / 1.173 / 1.150 / 1.103 / 1.055x. Real inputs (2 seeds x 5 samples, alignments deeper than 512 rows, so msa_rows does nothing there), new defaults over the previous ones: RTX 4090 1.10x on 29 inputs of 128-2048 tokens, median CA deviation 0.00 A on the inputs with pLDDT >= 80 against 0.55 A between seeds (largest 0.08 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 4070 Ti SUPER 1.10x on 28 inputs of 128-1472 tokens, median CA deviation 0.00 A on the inputs with pLDDT >= 80 against 0.53 A between seeds (largest 0.05 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 4070 SUPER 1.11x on 27 inputs of 128-1344 tokens, median CA deviation 0.00 A on the inputs with pLDDT >= 80 against 0.53 A between seeds (largest 0.10 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 4070 1.10x on 27 inputs of 128-1344 tokens, median CA deviation 0.00 A on the inputs with pLDDT >= 80 against 0.54 A between seeds (largest 0.08 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_atom_keys_window": "ATOM_KEYS=window (the atom attention reads each subset's 128-key window in place from the per-atom keys and values, extra/atom_window.py), AlphaFold 3 weights, per seed proj / window on top of token_logits_hoist + msa_rows + atom_rows, 3 seeds, each repeat of the chain: RTX 4090 64: 1.008 / 1.006, 128: 1.005 / 1.016, 256: 1.012 / 1.017, 512: 1.022 / 1.018, 1024: 1.016 / 1.013; RTX 4070 Ti SUPER 64: 1.008 / 1.014, 128: 1.007 / 0.998, 256: 1.013 / 1.009, 512: 1.021 / 1.021, 1024: 1.016 / 0.999; RTX 4070 SUPER 64: 1.002 / 1.005, 128: 1.010 / 1.012, 256: 1.014 / 1.012, 512: 1.026 / 1.025, 1024: 1.011 / 1.010; RTX 4070 64: 1.013 / 1.007, 128: 1.004 / 1.009, 256: 1.027 / 1.022, 512: 1.020 / 1.019, 1024: 1.010 / 1.010. Both repeats at 2 % or more: RTX 4070 Ti SUPER at 512, RTX 4070 SUPER at 512, RTX 4070 at 256; the lowest single repeat is 0.998x. Bit-identical to proj (RTX 5090 and RTX 4090, 128 and 512 tokens, and the kernel alone against the gathered path incl. inputs with fewer atoms than one key window). Hence the plan of this capability.",
+      "evidence_dit_flat": "dit_flat as a default, AlphaFold 3 weights on the google-deepmind tree, synthetic inputs, per seed, 3 seeds: the defaults without it against the defaults with it, each run twice (one pass at the sizes of the slowest cards): RTX 4090 0.52 -> 0.46 s / 0.75 -> 0.68 s / 1.56 -> 1.48 s / 5.10 -> 4.96 s / 21.37 -> 20.82 s / 53.50 -> 52.19 s / 112.63 -> 112.34 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.129 / 1.093 / 1.056 / 1.029 / 1.026 / 1.025 / 1.003x; lowest single pass 0.998x); RTX 4070 Ti SUPER 0.72 -> 0.63 s / 1.31 -> 1.22 s / 2.98 -> 2.85 s / 9.44 -> 9.24 s / 38.78 -> 37.37 s / 97.81 -> 96.14 s at 64 / 128 / 256 / 512 / 1024 / 1536 tokens (1.139 / 1.078 / 1.043 / 1.021 / 1.038 / 1.017x; lowest single pass 1.013x); RTX 4070 SUPER 0.92 -> 0.80 s / 1.55 -> 1.44 s / 3.55 -> 3.39 s / 11.50 -> 11.20 s / 46.83 -> 45.68 s / 103.07 -> 103.11 s at 64 / 128 / 256 / 512 / 1024 / 1408 tokens (1.147 / 1.079 / 1.049 / 1.027 / 1.025 / 1.000x; lowest single pass 0.999x); RTX 4070 1.03 -> 0.91 s / 1.82 -> 1.71 s / 4.26 -> 4.09 s / 13.40 -> 13.14 s / 54.84 -> 53.60 s / 117.82 -> 117.83 s at 64 / 128 / 256 / 512 / 1024 / 1408 tokens (1.130 / 1.065 / 1.041 / 1.020 / 1.023 / 1.000x; lowest single pass 1.000x). Real inputs (2 seeds x 5 samples), defaults with it over defaults without: RTX 4090 1.03x on 29 inputs of 128-2048 tokens, median CA deviation 0.02 A on the inputs with pLDDT >= 80 against 0.55 A between seeds (largest 0.15 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 4070 Ti SUPER 1.03x on 28 inputs of 128-1472 tokens, median CA deviation 0.02 A on the inputs with pLDDT >= 80 against 0.53 A between seeds (largest 0.13 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 4070 SUPER 1.03x on 27 inputs of 128-1344 tokens, median CA deviation 0.03 A on the inputs with pLDDT >= 80 against 0.53 A between seeds (largest 0.08 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 4070 1.03x on 27 inputs of 128-1344 tokens, median CA deviation 0.02 A on the inputs with pLDDT >= 80 against 0.54 A between seeds (largest 0.06 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_openfold3": "OpenFold3 weights on alphafold3-colabfold 3.1.7, fullFold CLI, synthetic inputs, 3 seeds, the chain run twice: the build's default levers as they were against dit_gemm + dit_cond_merge + dit_flat + msa_rows + atom_rows + the atom blocks' prepared step + ATOM_KEYS=window: RTX 4090 0.93 -> 0.50 s / 1.27 -> 0.71 s / 2.33 -> 1.49 s / 6.78 -> 5.03 s / 26.43 -> 22.31 s at 64 / 128 / 256 / 512 / 1024 tokens (1.863 / 1.783 / 1.557 / 1.349 / 1.185x); the key window over the gathered keys per pass 64: 1.052 / 1.000, 128: 0.999 / 1.001, 256: 1.003 / 0.998, 512: 0.999 / 1.000, 1024: 0.990 / 1.021; RTX 4070 Ti SUPER 1.30 -> 0.75 s / 1.99 -> 1.29 s / 4.12 -> 2.87 s / 11.83 -> 9.32 s / 43.94 -> 38.23 s at 64 / 128 / 256 / 512 / 1024 tokens (1.735 / 1.537 / 1.435 / 1.270 / 1.150x); the key window over the gathered keys per pass 64: 1.012 / 1.157, 128: 0.960 / 1.062, 256: 0.999 / 0.998, 512: 0.996 / 1.000, 1024: 0.994 / 1.008; RTX 4070 SUPER 1.70 -> 0.99 s / 2.40 -> 1.50 s / 5.06 -> 3.41 s / 14.74 -> 11.35 s / 54.36 -> 46.76 s at 64 / 128 / 256 / 512 / 1024 tokens (1.715 / 1.593 / 1.484 / 1.299 / 1.163x); the key window over the gathered keys per pass 64: 1.002 / 0.992, 128: 0.968 / 0.988, 256: 0.998 / 1.002, 512: 0.999 / 0.999, 1024: 1.000 / 1.000; RTX 4070 1.84 -> 1.10 s / 2.83 -> 1.74 s / 6.04 -> 4.14 s / 16.92 -> 13.30 s / 62.47 -> 54.47 s at 64 / 128 / 256 / 512 / 1024 tokens (1.673 / 1.626 / 1.458 / 1.272 / 1.147x); the key window over the gathered keys per pass 64: 1.004 / 0.992, 128: 1.058 / 1.000, 256: 0.999 / 1.000, 512: 1.003 / 1.001, 1024: 1.012 / 1.001.",
+      "evidence_between_64": "PAIR_RAGGED=1, DITGEMM_RAGGED=1 and DITATTN_RAGGED=1 (token buckets between multiples of 64), AlphaFold 3 weights, real inputs with their own alignments, 2 seeds x 5 samples, speed-up of the listed bucket over the input's default bucket (the next multiple of 64). RTX 4090: 22 (input, bucket) pairs over 15 inputs of 147-920 tokens. Buckets that are multiples of 32: 15 pairs, geometric mean 1.083x (1.044-1.147x); multiples of 16 only: 7 pairs, 1.116x (1.067-1.181x); none slower than its default bucket. Output with the settings on against off at the same bucket: median CA RMSD 0.22 A where two seeds differ by 2.03 A, 0 of 22 pairs above their seed-to-seed difference; against the default bucket 0.11 A (2.17 A); mean pLDDT 0.09 apart on average (two seeds: 0.27). Controls at multiples of 64 (kras at 192, egfr at 1216 tokens): bit-identical output, 1.154 / 1.148 s and 29.51 / 29.54 s per seed. RTX 4070 SUPER: 5 pairs at multiples of 32, 1.118x (1.067-1.215x), on against off 0.19 A where two seeds differ by 0.72 A, 0 of 5 above. The triangle multiplication on 8.9 is the fpf_trimul row with 32-wide tiles; at a multiple of 16 that 32 does not divide, the kit's block zero-pads the activation for the call, and PAIR_RAGGED runs its kernel bodies on flat tiles there (extra/trimul_flat.py): RTX 4090, pik3ca (1068 tokens) at 1072: 24.83 s per seed padded, 23.26 s flat (1088-token bucket: 22.95 s); the flat block against the padded one is bit-identical at 6 of 9 sizes and differs in at most 0.33 % of the entries at the others (relative rms 1.9e-4: the summation order of the contraction). The same tiles at sizes the row's own tiles divide: 22.95 against 23.04 s at 1088 tokens, 9.40 against 9.45 s at 704, 3.11 against 3.10 s at 384, so the kit's kernels stay at those sizes; the cd_trimul row in its place: 24.28 s at 1088. DITATTN_RAGGED (it acts from DIT_MIN_TOKENS on), RTX 4090, s per seed at the default bucket / at the listed bucket with the first two settings / with all three: pik3ca 1088: 22.95 / 1072: 23.26 / 22.64; a 1100-token input 1152: 25.60 / 1120: 24.69 / 23.81; hspa8_x2 (1292 tokens) 1344: 36.52 / 1296: 36.51 / 34.64 and 1312: 36.59 / 34.93; gapdh_x6 (2010 tokens) 2048: 107.37 / 2016: 114.07 / 107.04; CA RMSD of the third setting on against off 0.04-0.16 A on the real inputs. pik3ca has a second placement of its C-terminal 28 residues: with 8 seeds x 5 samples it is taken by the same 2 of 40 samples at the 1088-token bucket, at 1072 with the settings off and at 1072 with them on. Smallest sizes: 40 tokens at 48 against 64: 0.437 against 0.460 s; 70 tokens at 80 against 128: 0.593 against 0.682 s. One more bucket compiles in 24.5 s on the RTX 4090 (a multiple of 64: 24.4 s; RTX 4070 SUPER: 67 s) and has paid after a median of 44 seeds when compiled for one input alone (RTX 4070 SUPER: 81). OpenFold3 weights through fullFold with --buckets (6 inputs of 147-920 tokens, multiples of 16), RTX 4090: 1.06-1.19x per seed, geometric mean 1.125x; median CA deviation from the default buckets 0.03 A, none above the seed-to-seed difference. Through fullFold, 152 ligand complexes of one receptor (346-391 tokens), 1 seed: 3.24 s per job at fullFold's own buckets, 3.10 s with --buckets 368,400; mean pLDDT 84.3 in both."
+    },
+    "9.0": {
+      "levers": [
+        "pairfuse",
+        "diffusion_unroll",
+        "template_dedup",
+        "of3_logits_hoist",
+        "atom_keys",
+        "dit_rowshared",
+        "triattn_rows",
+        "dit_cond_merge",
+        "dit_gemm",
+        "dit_flat",
+        "msa_rows",
+        "atom_rows"
+      ],
+      "settings": {
+        "DIT_MIN_TOKENS": "640",
+        "UNROLL": "1024:full,mem400:full,*:inner",
+        "LAUNCH_TRANSITION": "",
+        "LAUNCH_TRIMUL": "",
+        "OF3_HOIST_MAX_TOKENS": "mem540res0.7"
+      },
+      "evidence": "NVIDIA H100 PCIe (80 GB, 114 SMs), AlphaFold 3 weights on the google-deepmind tree, synthetic inputs, per seed, 3 seeds, every A/B run twice (off / on in the same pass). Starting point: the package defaults with the kit's compiled kernels (triattn_xla, trimul_xla) serving, 2.32 / 2.01 / 1.82 / 1.51 / 1.36 / 1.22 / 1.18x over the kit levers alone at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens. dit_rowshared per pass: 64: 1.088 / 1.000, 128: 0.989 / 0.983, 256: 1.001 / 0.997, 512: 1.005 / 1.003, 1024: 1.021 / 1.024, 1536: 1.021 / 1.023, 2048: 1.022 / 1.022; both passes at 2 % or more from 1024 tokens, hence DIT_MIN_TOKENS 1024. UNROLL 1024:full,mem400:full,*:inner (resolves to 3545 tokens on this card): 1536: 1.063 / 1.065, 2048: 1.056 / 1.056; with dit_rowshared 1536: 1.092 / 1.091, 2048: 1.080 / 1.078. LAUNCH_TRANSITION and LAUNCH_TRIMUL empty (the kit's own launch of both kernels instead of the defaults' numbers): transition 512: 1.010 / 1.010, 1024: 1.006 / 1.009; triangle multiplication 512: 0.997 / 0.996, 1024: 0.997 / 0.996; the other launch variants tried were 0.932-1.000x. Where the speed is the same the entry stays with the kit's launch. Not taken: ATOM_KEYS=window (256: 1.013 / 0.979, 512: 1.011 / 1.011, 1024: 1.005 / 1.008, 1536: 1.001 / 1.004, 2048: 1.002 / 1.003), LAUNCH_ROWATTN bq=128 (256: 1.004 / 0.980, 512: 0.998 / 0.998, 1024: 0.999 / 1.003, 1536: 0.998 / 1.001, 2048: 1.000 / 1.000), and the Pallas rows instead of the kit's compiled kernels (triangle attention 64: 1.035 / 1.022, 128: 1.005 / 1.007, 256: 0.988 / 0.992, 512: 0.921 / 0.925, 1024: 0.830 / 0.834; triangle multiplication 64: 1.019 / 0.996, 128: 0.925 / 0.984, 256: 0.963 / 0.971, 512: 0.927 / 0.927, 1024: 0.916 / 0.915; 64-token timings on this card scatter by up to 10 % between identical runs). The entry as a whole against the defaults without it: 0.52 -> 0.51 s / 0.75 -> 0.73 s / 1.43 -> 1.43 s / 4.00 -> 3.87 s / 14.63 -> 14.23 s / 38.10 -> 34.63 s / 74.69 -> 68.39 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.009 / 1.020 / 1.001 / 1.034 / 1.028 / 1.100 / 1.092x; lowest single pass 0.992x); above: 2560 tokens 133.5 -> 124.3 s (1.074x), 3072 tokens 216.6 -> 203.4 s (1.065x), each fits. 25 real inputs of 128-1216 tokens (2 seeds x 5 samples), the entry against the kit levers alone: 1.52x over the set (1.58x on the 13 inputs with a mean pLDDT of 80 or more), median CA deviation 0.04 A there against 0.53 A between two seeds, inputs above their seed-to-seed distance 0.",
+      "dit_gemm": {
+        "by_cores": {
+          "114": {
+            "out": [
+              [
+                1920,
+                null
+              ],
+              [
+                2560,
+                "64,64,32,4,3"
+              ]
+            ],
+            "trans": [
+              [
+                1280,
+                null
+              ],
+              [
+                1920,
+                "128,64,64,4,4"
+              ]
+            ],
+            "glu": [
+              [
+                1280,
+                null
+              ],
+              [
+                1920,
+                "64,64,64,8,3"
+              ],
+              [
+                2560,
+                "64,128,32,4,4"
+              ]
+            ]
+          }
+        },
+        "evidence": "Tiles: tools/sweep_dit_gemm.py on the NVIDIA H100 PCIe (114 SMs), tools/make_dit_gemm_table.py. The sweep's table had a tile for most row counts (each faster per call than cuBLAS or tokamax's own SwiGLU tile), but per seed (AlphaFold 3 weights, off / on run twice, 3 seeds) the whole table gave 64: 0.976 / 0.895, 128: 0.958 / 0.950, 256: 1.001 / 0.992, 512: 1.029 / 1.032, 1024: 1.002 / 1.004, 1536: 0.999 / 1.000, 2048: 1.001 / 1.000. Cells are kept only for a row range that gains 2 % per seed in both passes at a measured size and is nowhere more than 1 % slower (the cells for sizes between those, alone: 384: 1.028 / 1.027, 768: 1.001 / 1.003): the table serves 257-512 tokens and cuBLAS serves the rest as before. The entry with the kept cells against the defaults, per pass: 64: 1.026 / 0.992, 128: 1.015 / 1.024, 256: 1.004 / 0.999, 512: 1.033 / 1.036, 1024: 1.026 / 1.030. A per-call sweep is not enough for this table: every cell needs the per-seed check."
+      },
+      "evidence_openfold3": "OpenFold3 weights on alphafold3-colabfold 3.1.7, fullFold CLI, synthetic inputs, 3 seeds per pass (median of the steady seeds; 64-1024 tokens run twice): NVIDIA H100 PCIe, the build's default levers as they were against the package defaults: 1.10 -> 0.79 s / 1.20 -> 0.80 s / 1.99 -> 1.46 s / 4.88 -> 4.09 s / 16.24 -> 14.83 s / 38.43 -> 37.02 s / 74.31 -> 73.19 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.386 / 1.502 / 1.366 / 1.192 / 1.095 / 1.038 / 1.015x); the package defaults against this entry: 1.49 -> 1.45 s / 4.08 -> 3.94 s / 14.81 -> 14.34 s / 36.93 -> 35.68 s / 73.12 -> 70.71 s at 256 / 512 / 1024 / 1536 / 2048 tokens (1.025 / 1.036 / 1.033 / 1.035 / 1.034x). At 64 and 128 tokens four passes (64: 0.75-0.90 s without, 0.74-0.87 s with the entry over 8 seeds; 128: 0.88-1.26 s without, 0.87-1.21 s with the entry over 8 seeds): the card's timings scatter there by more than the entry changes.",
+      "evidence_dit_below_1024": "DIT_MIN_TOKENS 640, the default set with the bound at 1024 (lever off at these sizes) against 0 (on), 3 seeds, run twice, seconds per seed, both passes. NVIDIA H100 PCIe, AlphaFold 3 weights: 640 tokens 5.78 / 5.82 -> 5.70 / 5.69 s (1.015 / 1.023x), 768 8.07 / 8.08 -> 7.98 / 7.97 s (1.012 / 1.014x), 896 11.04 / 11.04 -> 10.77 / 10.77 s (1.026 / 1.025x); OpenFold3 weights: 640 5.88 / 5.87 -> 5.76 / 5.75 s (1.021 / 1.020x), 768 8.22 / 8.22 -> 8.11 / 8.10 s (1.013 / 1.015x), 896 11.21 / 11.19 -> 10.93 / 10.94 s (1.026 / 1.023x). NVIDIA GH200 480GB (aarch64 host, --xla-mem-fraction 0.97), AlphaFold 3 weights: 640 4.19 / 4.19 -> 4.09 / 4.09 s (1.025 / 1.025x), 768 5.74 / 5.74 -> 5.59 / 5.59 s (1.027 / 1.027x), 896 7.89 / 7.89 -> 7.81 / 7.81 s (1.010 / 1.010x); OpenFold3 weights: 640 1.026 / 1.025x, 768 1.026 / 1.026x, 896 1.009 / 1.009x. Nowhere slower; each card has a size with 2 % in both passes. At 512 tokens the lever gave 1.005x on the H100 and 1.008x / 1.007x on the GH200 (one pass), below the 2 % rule, so the bound is 640 and not lower.",
+      "evidence_trimul_xla_guard": "TRIMUL_XLA_MIN_DRIVER_MIB 800 (a default; it acts where the kit's compiled triangle multiplication serves, which is 9.0), NVIDIA H100 PCIe (81559 MiB), OpenFold3 and AlphaFold 3 weights. Memory left outside XLA's pool against outcome: 636 MiB (fraction 0.9922, fullFold's default on this card) every run with the compiled kernel fails at the first job (cuBLAS handle / CUDA out of memory while XLA instantiates its graphs); 644 MiB (0.9921) the kit levers run at 512 and 4096 tokens, the default set fails at 2048 and 4096; 816 MiB (0.99) the default set runs at 512 / 2048 / 4096; 1223 and 1631 MiB run. With the kernel switched off by its word (trimul_xla:native_xla) everything runs at 636 MiB up to the card's largest size (5376 tokens). What the compiled kernel is worth, OpenFold3 weights, 512 / 1024 / 2048 / 4096 tokens: kit levers 6.96 / 23.06 / 101.2 / 586.7 s with it against 7.11 / 23.63 / 103.2 / 596.5 s without (about 2 %); default set 3.97 / 14.50 / 71.5 / 459.3 s with it against 3.95 / 14.39 / 70.7 / 458.7 s without (nothing). On a host that is not x86-64 the kernel is switched off whatever the memory: on the aarch64 GH200 the driver rejects the shipped cubins (cuModuleLoadData: device kernel image is invalid).",
+      "evidence_gh200": "Second 9.0 card, NVIDIA GH200 480GB (97871 MiB, aarch64 host), --xla-mem-fraction 0.97, synthetic inputs, seconds per seed (3 seeds), default set / kit levers / build. AlphaFold 3 weights: 512 tokens 2.71 / 4.20 / 8.85, 1024 10.28 / 13.75 / 28.34, 2048 53.0 / 64.9 / 121.5, 3072 157.1 / 184.3 / 315.4, 4096 353.4 / 402.2 / 655.1 (default set over kit levers 1.55 / 1.34 / 1.23 / 1.17 / 1.14x; H100 1.56 / 1.40 / 1.29 / 1.22 / 1.16x). OpenFold3 weights: 512 2.75 / 4.89 / 9.21, 1024 10.33 / 15.86 / 29.80, 2048 54.4 / 72.8 / 127.2, 3072 160.0 / 202.3 / 328.3, 4096 350.6 / 433.5 / 679.9 (1.78 / 1.54 / 1.34 / 1.26 / 1.24x; H100 1.80 / 1.64 / 1.46 / 1.36 / 1.30x). The default set with one lever left out, change in seconds per seed at 1024 / 2048 tokens, AlphaFold 3 then OpenFold3 weights (the full set repeated: 0.0 / 0.0, 0.0 / +0.6 %): pairfuse +4.7 / +3.0, +4.2 / +3.4 %; diffusion_unroll +9.6 / +4.3, +0.1 / +0.4 %; template_dedup +6.9 / +8.2, +6.9 / +8.5 %; of3_logits_hoist 0.0 / -0.5, +25.7 / +15.8 %; atom_keys +1.1 / +0.4, +2.0 / +0.4 %; dit_rowshared +2.3 / +1.4, +2.2 / +1.8 %; triattn_rows -0.1 / -0.1, -0.1 / 0.0 %; dit_cond_merge 0.0 / -0.5, 0.0 / 0.0 % (it acts up to 512 tokens); dit_gemm 0.0 / 0.0, +0.1 / +0.6 % (its table serves 257-512 tokens); dit_flat +1.5 / +0.6, +2.8 / +0.1 %; msa_rows +1.8 / +0.6, +1.8 / +1.6 %; atom_rows +4.3 / +1.6, +4.6 / +1.9 %. No lever makes this card slower. Largest size at that fraction (92.7 GiB for XLA; 64-token grid, sought around the value extrapolated from the H100 by the square root of the memory, 5820 / 5410 tokens): AlphaFold 3 weights build 5440, kit levers 5824 (5888 fails in its second seed), default set 5888; OpenFold3 weights build 5440, kit levers 5888, default set 5888; 5952 fails. Seconds per seed, default set / kit levers / build: AlphaFold 3 5376 tokens 775.5 / 875.4 / 1380.6, 5824 971.5 / 1095.6 / -, 5888 1000.2 / - / -; OpenFold3 5376 830.8 / 931.1 / 1448.5, 5888 1065.9 / 1195.2 / - (logits computed in the step above the bound of 5180 tokens). Under fullFold's default reservation (629 MiB outside XLA's pool on this card) five of the six configurations fail at 512 tokens, the build included; from 783 MiB all six run at 512 and at 1468 MiB also at 4096.",
+      "evidence_h100_sxm5": "Third 9.0 card, NVIDIA H100 80GB HBM3 (SXM5 module), the entry unchanged, the whole ladder in one go with the package, --xla-mem-fraction 0.985 (under fullFold's default reservation all six configurations fail at 512 tokens), synthetic inputs, seconds per seed (3 seeds up to 1024 tokens, 2 above; mean of the seeds after the compiling one), default set / kit levers / build. AlphaFold 3 weights: 512 tokens 2.67 / 4.13 / 10.26, 1024 9.41 / 12.74 / 28.87, 2048 44.81 / 56.21 / 128.4, 3072 129.5 / 157.2 / 326.5, 4096 291.9 / 336.2 / 681.2, 4992 496.4 / 581.5 / 1148.6; OpenFold3 weights: 512 tokens 2.71 / 4.88 / 10.41, 1024 9.51 / 15.22 / 30.66, 2048 45.87 / 65.26 / 135.7, 3072 132.8 / 176.3 / 343.8, 4096 286.9 / 370.0 / 709.3, 4992 546.5 / 632.7 / 1193.2. Largest size on a 64-token grid (the next one fails with an out-of-memory error): AlphaFold 3 default set 5376, kit levers 5440, build 4992; OpenFold3 5312 / 5376 / 4992.",
+      "evidence_of3_hoist": "OF3_HOIST_MAX_TOKENS mem540res0.7, NVIDIA H100 PCIe under fullFold's default reservation, OpenFold3 weights, synthetic inputs on a 64-token grid, one seed of 5 samples after the compiling one: the bound resolves to 4764 tokens. Largest size: kit levers 5376, default set without a bound 4736, default set 5376 (5440 fails in its second seed). Seconds per seed: 4736 tokens (logits resident) 686.6, 4800 (computed in the step) 799.2, 5120 944.0, 5376 1077.3; kit levers at 5376 1223.7. The default bound (mem540res4.6, 4643 tokens) would give up the resident logits at 4672 and 4736 tokens, which fit. AlphaFold 3 weights, largest size: build 4992, kit levers 5376 (1124.6 s), default set 5376 (976.4 s)."
+    },
+    "10.0": {
+      "levers": [
+        "pairfuse",
+        "diffusion_unroll",
+        "template_dedup",
+        "of3_logits_hoist",
+        "atom_keys",
+        "dit_rowshared",
+        "triattn_rows",
+        "dit_cond_merge",
+        "dit_gemm",
+        "dit_flat",
+        "msa_rows",
+        "atom_rows"
+      ],
+      "settings": {
+        "DIT_MIN_TOKENS": "256",
+        "UNROLL": "1024:full,mem400:full,*:inner",
+        "LAUNCH_TRANSITION": ""
+      },
+      "evidence": "NVIDIA B200 (compute capability 10.0, 183 GB, 148 SMs), AlphaFold 3 weights on the google-deepmind tree and OpenFold3 weights on the ColabFold build (fullFold), synthetic inputs, seconds per seed (2 steady seeds up to 1024 tokens, 1 above), ratios are without / with, one number per pass. Starting point: the package defaults with af3-faster's sm_100 build of the kit's CUDA triangle attention serving from 400 tokens. dit_rowshared with DIT_MIN_TOKENS 0: AlphaFold 3 256: 1.015 / 1.015, 384: 1.043 / 1.038, 512: 1.021 / 1.024, 768: 1.045, 1024: 1.018 / 1.019, 2048: 1.020 / 1.021, 3072: 1.017; OpenFold3 256: 1.017 / 1.019, 384: 1.039 / 1.038, 512: 1.022 / 1.028, 768: 1.043, 1024: 1.017 / 1.018, 2048: 1.020 / 1.020, 3072: 1.016; on top of the entry's attention rows and dit_gemm table at 64-384 tokens: AlphaFold 3 64: 1.010, 128: 1.001, 192: 1.014, 256: 1.019; OpenFold3 64: 1.020, 128: 0.985, 192: 1.006, 256: 1.014; hence DIT_MIN_TOKENS 256. UNROLL 1024:full,mem400:full,*:inner (resolves to 5315 tokens on this card at memory fraction 0.99): AlphaFold 3 1280: 1.047 / 1.047, 1536: 1.039 / 1.039, 2048: 1.032 / 1.033, 3072: 1.022; OpenFold3 1280: 1.003, 1536: 1.001, 2048: 1.002, 3072: 1.000 (OpenFold3 weights run the nested stacks only at every size, so the plan changes nothing there). LAUNCH_TRANSITION empty (the kit's own launch of the pair transition): AlphaFold 3 256: 1.005, 512: 0.999 / 0.994, 1024: 0.997 / 0.995, 2048: 0.994; OpenFold3 256: 1.022, 512: 1.020 / 1.023, 1024: 1.028 / 1.027, 2048: 1.019. LAUNCH_TRIMUL stays at the default: the kit's own launch gave AlphaFold 3 512: 0.995, 1024: 0.992, 2048: 0.996; OpenFold3 512: 0.997, 1024: 0.992, 2048: 0.997, and with both launches the kit's own AlphaFold 3 256: 0.994 / 0.994, 512: 0.994 / 0.994, 1024: 0.991 / 0.988, 2048: 0.995 / 0.993; OpenFold3 256: 1.017 / 1.012, 512: 1.017 / 1.019, 1024: 1.025 / 1.021, 2048: 1.020 / 1.018. The entry as a whole, the final package over the same package without the entry (mean of two passes up to 1024 tokens): AlphaFold 3 64: 1.02, 128: 1.07, 256: 1.14, 384: 1.17, 512: 1.18, 768: 1.24, 1024: 1.31, 1280: 1.37, 1536: 1.41, 2048: 1.58, 2560: 1.48, 3072: 1.51; OpenFold3 64: 1.04, 128: 1.14, 256: 1.14, 384: 1.18, 512: 1.21, 768: 1.27, 1024: 1.36, 1280: 1.35, 1536: 1.40, 2048: 1.56, 2560: 1.45, 3072: 1.49. On the 25 real inputs (128-1216 tokens, AlphaFold 3 weights, 2 seeds x 5 samples) the entry is 1.61x faster than the kit levers alone (1.65x on the 13 inputs with a mean pLDDT of 80 or more); the median CA deviation on those is 0.06 A against 0.53 A between two seeds of the reference, and no input deviates more than its seeds differ.",
+      "triattn_xla": {
+        "by_cc": {
+          "arch": "sm_100",
+          "order": [
+            "cuda_sm90a",
+            "cuda_80"
+          ],
+          "rules": {
+            "cuda_sm90a": {
+              "min_S": 384,
+              "masked": {
+                "min_S": 384,
+                "why": "B200, per seed against cuda_80: see evidence_cuda_sm90a (the kit's own bound for this row on 9.0 is 384)"
+              },
+              "why": "B200, per seed against cuda_80: see evidence_cuda_sm90a (the kit's own bound for this row on 9.0 is 384)"
+            },
+            "cuda_80": {
+              "auto_head_dims": [
+                32
+              ],
+              "min_S": 256,
+              "masked": {
+                "min_S": 256,
+                "why": "B200, the entry with min_S 384 over the entry with min_S 256, per seed: AlphaFold 3 256: 1.046, 320: 1.010; OpenFold3 256: 1.051, 320: 1.011. The row serving from 64 tokens over the row from 400 (at these sizes: over the Pallas row): AlphaFold 3 256: 1.046 / 1.049 / 1.032, 384: 1.050 / 1.051 / 1.053; OpenFold3 256: 1.044 / 1.048 / 1.055, 384: 1.052 / 1.053 / 1.051"
+              },
+              "why": "head_dim 32 (the pair stack) measured on the B200 only"
+            }
+          },
+          "rows_doc": "cuda_sm90a = the kit's sm_90a CUDA kernel (mma.sync, TMA + mbarrier ring; no wgmma) compiled for sm_100 by af3-faster (bin/cuda/sm_100/libtriattn_mw_cuda.so, tools/build_triattn_mw_sm100.py); cuda_80 = the kit's sm_80 CUDA kernel (mma.sync / ldmatrix / cp.async ring) compiled for sm_100 by af3-faster (bin/cuda/sm_100/libtriattn_sm80_xla.so, tools/build_triattn_sm100.py), the row below cuda_sm90a's bound"
+        },
+        "cells_from": "9.0",
+        "cells_own_row_to": 200,
+        "cells_drop_rows": [
+          "tokamax@triton",
+          "tokamax@cudnn",
+          "tokamax@xla"
+        ],
+        "bridge_ahead": [
+          "cuda_sm90a",
+          "cuda_80"
+        ],
+        "evidence": "B200: af3-faster's sm_100 build of the kit's cuda_80 kernel (sm_80 code does not load on 10.0). Per seed, the row from 400 tokens over the package defaults without an entry: AlphaFold 3 512: 1.073 / 1.074 / 1.069 / 1.065; OpenFold3 512: 1.073 / 1.070 / 1.065 / 1.065; first profile pass (one pass), row on over row off: AlphaFold 3 512: 1.056, 1024: 1.183; OpenFold3 1024: 1.186. Geometry: head dim 32 small-S (S <= 1280) is 2 pair rows x 64 queries per CTA with three CTAs per SM, as the sm_120 build with two; against the kit's 4 x 64 tile, per seed with the row from 64 tokens: AlphaFold 3 256: 1.028 / 1.011, 320: 1.039 / 1.051, 384: 1.018 / 1.019, 448: 1.031 / 1.036, 512: 1.010 / 1.002, 768: 1.003 / 1.000; OpenFold3 256: 1.023 / 1.030, 320: 1.046 / 1.044, 384: 1.013 / 1.010, 448: 1.038 / 1.042, 512: 1.004 / 1.006, 768: 1.002 / 1.002; the kit's tile above 1280 tokens (per call the same there). Up to 200 tokens the cell's own first row serves (cells_own_row_to): the 9.0 cells rank tokamax's Triton attention first there, and without an entry over the CUDA row's fallback (cd_triatt) it measured AlphaFold 3 64: 1.012 / 1.046 / 1.038, 128: 1.053 / 1.057 / 1.059, 192: 1.091 / 1.098 / 1.093; OpenFold3 64: 1.041 / 1.061 / 1.032, 128: 1.012 / 1.109 / 1.016, 192: 1.046 / 1.051 / 1.056. tokamax rows are not ranked as later candidates (cells_drop_rows): the provider calls a fallback candidate without its setting, and tokamax's own choice on this capability is a Mosaic kernel that fails to load on jax 0.10 (TypeError in load()). Output differs from the Pallas row at bf16 rounding; per call the kernel has the same output sum as the kit's tile at 128-3072 tokens and deviates 0.19 % rms from a float32 reference. Kernels on the Blackwell tensor-core path (tcgen05.mma, tensor memory) were written and measured as well: none was faster than this kernel from 512 tokens (bin/cuda/sm_100/README.md).",
+        "evidence_cuda_sm90a": "B200. Row cuda_sm90a is the kit's sm_90a kernel (mma.sync products in registers, a max-free streaming softmax, and a TMA + mbarrier ring that stages the bias, K and V tiles; 12 warps per CTA over 3 pair rows x 128 queries; no wgmma), compiled for sm_100 by af3-faster. Per call, cuda_80 (sm_100 build) -> cuda_sm90a (sm_100 build), ms, pair-stack shape, the last 10 % of the keys masked (padding, what the model has): 256: 0.108 -> 0.102, 384: 0.224 -> 0.200, 512: 0.425 -> 0.358, 768: 1.098 -> 0.885, 1024: 2.428 -> 1.891, 1536: 7.526 -> 5.616, 2048: 17.034 -> 12.571, 3072: 56.201 -> 41.208, 4096: 129.688 -> 96.593; no key masked: 256: 0.110 -> 0.105, 512: 0.424 -> 0.358, 1024: 2.560 -> 1.992, 2048: 18.632 -> 13.710, 3072: 61.030 -> 44.664; the output sums of the two rows are identical at every size. Per seed, the entry with cuda_80 alone -> with cuda_sm90a first from 256 tokens, per pass: AlphaFold 3 256: 0.87 -> 0.89 / 0.87 / 0.88 / 0.88 s (0.987 / 1.001 / 0.990 / 0.994x), 320: 1.35 -> 1.36 s (0.991x), 384: 1.42 -> 1.40 / 1.39 / 1.40 / 1.40 s (1.014 / 1.015 / 1.012 / 1.013x), 448: 2.16 -> 2.13 s (1.013x), 512: 2.25 -> 2.18 / 2.20 / 2.18 / 2.19 s (1.032 / 1.025 / 1.034 / 1.031x), 768: 4.53 -> 4.23 / 4.25 s (1.071 / 1.065x), 1024: 8.31 -> 7.59 / 7.60 / 7.60 / 7.62 / 7.60 s (1.095 / 1.094 / 1.093 / 1.090 / 1.094x), 1536: 20.69 -> 18.15 s (1.140x), 2048: 41.58 -> 35.91 / 35.75 / 35.94 / 35.95 / 36.01 s (1.158 / 1.163 / 1.157 / 1.157 / 1.155x), 3072: 120.30 -> 102.51 s (1.173x), 4096: 260.24 -> 218.36 s (1.192x), 5120: 479.31 -> 404.68 s (1.184x), 6144: 808.41 -> 684.66 s (1.181x), 7168: 1247.16 -> 1061.84 s (1.175x); OpenFold3 256: 0.90 -> 0.91 / 0.90 / 0.91 / 0.90 s (0.997 / 1.003 / 0.994 / 1.001x), 320: 1.39 -> 1.39 s (0.999x), 384: 1.45 -> 1.43 / 1.43 / 1.42 / 1.43 s (1.009 / 1.014 / 1.016 / 1.009x), 448: 2.21 -> 2.17 s (1.015x), 512: 2.29 -> 2.21 / 2.22 / 2.21 / 2.22 s (1.032 / 1.031 / 1.035 / 1.029x), 768: 4.57 -> 4.29 / 4.31 s (1.065 / 1.062x), 1024: 8.38 -> 7.68 / 7.67 / 7.69 / 7.69 / 7.71 s (1.090 / 1.091 / 1.090 / 1.089 / 1.087x), 1536: 21.02 -> 18.54 s (1.134x), 2048: 42.52 -> 36.82 / 36.68 / 36.77 / 36.93 / 36.90 s (1.155 / 1.159 / 1.157 / 1.151 / 1.152x), 3072: 121.61 -> 103.92 s (1.170x), 4096: 263.12 -> 222.40 s (1.183x), 5120: 482.59 -> 411.66 s (1.172x), 6144: 804.53 -> 684.39 s (1.176x), 7168: 1304.79 -> 1116.12 s (1.169x). Tile variants that fit the 227 KB of shared memory, per call over the kit's geometry (above 1 = slower): 4 pair rows per CTA, ring depth 3 (256: 1.029, 512: 1.025, 1024: 1.049, 2048: 1.053, 3072: 1.057); 3 rows, depth 3 (256: 1.010, 512: 0.997, 1024: 1.001, 2048: 0.997, 3072: 0.998); 2 rows, depth 2 (256: 1.108, 512: 1.522, 1024: 1.772, 2048: 1.854, 3072: 2.002). 4 rows with depth 4 and 3 rows with depth 5 do not fit. The row is first from 384 tokens, the kit's own bound for it on 9.0: per seed it gains nothing at 256-320 tokens (one AlphaFold 3 pass 1.3 % slower at 256), 1.0-1.5 % at 384-448 and 3 % at 512. cuda_80 serves below that and wherever cuda_sm90a refuses a call. The final package (row from 384 tokens) once more, seconds per seed: AlphaFold 3 256: 0.87, 320: 1.37, 384: 1.40, 448: 2.13; OpenFold3 256: 0.91, 320: 1.39, 384: 1.43, 448: 2.17."
+      },
+      "dit_gemm": {
+        "by_cores": {
+          "148": {
+            "glu": [
+              [
+                320,
+                null
+              ],
+              [
+                640,
+                "64,128,64,8,4"
+              ],
+              [
+                1280,
+                "128,128,64,8,4"
+              ],
+              [
+                1920,
+                "128,64,32,4,3"
+              ],
+              [
+                3840,
+                "128,64,64,8,3"
+              ]
+            ]
+          }
+        },
+        "evidence": "Tiles: tools/sweep_dit_gemm.py on the B200 (148 SMs). Per seed with only the SwiGLU cells over the same set without a table, two passes (64-192 tokens, then 256-1024): AlphaFold 3 64: 1.006 / 1.004, 128: 1.043 / 1.045, 192: 1.069 / 1.071; OpenFold3 64: 1.016 / 0.989, 128: 1.085 / 1.142, 192: 1.046 / 1.054; AlphaFold 3 256: 1.065 / 1.071, 384: 1.044 / 1.046, 512: 1.044 / 1.040, 768: 1.037 / 1.032, 1024: 1.007 / 1.006; OpenFold3 256: 1.066 / 1.064, 384: 1.044 / 1.050, 512: 1.035 / 1.045, 768: 1.037 / 1.032, 1024: 1.006 / 1.006. The whole table of the sweep: AlphaFold 3 64: 0.939 / 0.946, 128: 0.984 / 0.999, 192: 1.030 / 1.023; OpenFold3 64: 0.944 / 0.954, 128: 1.089 / 0.944, 192: 1.013 / 1.003; AlphaFold 3 256: 1.045 / 1.039, 384: 1.039 / 1.033, 512: 1.038 / 1.033, 768: 1.030 / 1.035, 1024: 0.999 / 0.996; OpenFold3 256: 1.045 / 1.037, 384: 1.037 / 1.036, 512: 1.037 / 1.035, 768: 1.034 / 1.031, 1024: 1.002 / 0.999; not taken. Cells are kept only for a row range that gains 2 % per seed: none at 64 tokens and none from 1024. On the final set, the entry without this table over the entry with it (one pass over the mean of two): AlphaFold 3 64: 0.995, 128: 1.057, 192: 1.037, 256: 1.074, 384: 1.048, 512: 1.041, 768: 1.035, 1024: 0.996; OpenFold3 64: 1.006, 128: 1.051, 192: 1.032, 256: 1.053, 384: 1.044, 512: 1.043, 768: 1.034, 1024: 1.001. Leaving only the lever out with a profile applied on top changes nothing (0.993-1.014 at 128-768 tokens, two passes, both weights): such a profile is merged over the built-in one, so the table stays, and dit_flat reads the table itself."
+      },
+      "evidence_not_taken": "LAUNCH_ROWATTN bq=128: AlphaFold 3 256: 0.995, 512: 0.999, 1024: 1.000, 2048: 1.000; OpenFold3 256: 1.002, 512: 1.002, 1024: 0.999, 2048: 1.000. ATOM_KEYS=window: AlphaFold 3 256: 1.002, 512: 1.006, 1024: 1.005, 2048: 1.001; OpenFold3 256: 1.012, 512: 1.005, 1024: 1.003, 2048: 1.001. A compiled triangle multiplication for sm_100 (the kit's trimul_xla sources) was at most 0.3 % faster per seed than the Pallas row and is not shipped."
+    },
+    "12.0": {
+      "settings": {
+        "LAUNCH_ROWATTN": "bq=128",
+        "DIT_MIN_TOKENS": "1280",
+        "UNROLL": "1024:full,mem400:full,*:inner",
+        "OF3_HOIST_MAX_TOKENS": "mem526res3.2",
+        "PAIR_RAGGED": "1",
+        "DITGEMM_RAGGED": "1",
+        "DITATTN_RAGGED": "1"
+      },
+      "evidence": "LAUNCH_ROWATTN bq=128 (query block of the row-shared triangle-attention core), two RTX 5090s and RTX 5080, 3 seeds per size against the kit's 64: no change at 128-384 tokens, 1.02-1.03x at 640-896, 1.00-1.01x at 512 and 1024, 1.05x at 1536, 1.03-1.04x at 2048; output bit-identical at every size. Real inputs (25 on the RTX 5090, 22 on a second RTX 5090 and the RTX 5080): same output as without it, 1.00-1.01x. Not a default for every card: 0.99-1.01x on the RTX 4090 (8.9) at 1024-2048",
+      "triattn_xla": {
+        "by_cc": {
+          "arch": "sm_120",
+          "order": [
+            "cuda_80"
+          ],
+          "rules": {
+            "cuda_80": {
+              "auto_head_dims": [
+                32
+              ],
+              "min_S": 256,
+              "masked": {
+                "min_S": 256,
+                "why": "RTX 5090, per seed against the row-shared core (AlphaFold 3 weights, 3 seeds, run twice): 512 tokens 3.78 -> 3.74 s, 768 8.32 -> 8.16 s, 1024 15.07 -> 14.59 s, 1536 37.73 -> 36.20 s, 2048 75.94 -> 72.15 s; per call faster than the row-shared core from 384 tokens"
+              },
+              "why": "head_dim 32 (the pair stack) measured on the RTX 5090 only"
+            }
+          },
+          "rows_doc": "cuda_80 = the kit's sm_80 CUDA kernel (mma.sync / ldmatrix / cp.async ring) built by af3-faster as bin/cuda/sm_120_2x128 (tools/build_triattn_variant.py): one geometry for every size, 2 pair rows x 128 queries per CTA in 49.5 KB (two CTAs per SM), row sums by arithmetic with the bf16 pack at the end of the exponentials' phase, the pair bias streamed as bf16, the ring refill issued inside the second phase; below min_S the provider's own row serves"
+        },
+        "cells_from": "9.0",
+        "bridge_ahead": [
+          "cuda_80"
+        ],
+        "x_vs_pallas_core": 1.15,
+        "evidence": "RTX 5090: af3-faster's sm_120 build of the kit's cuda_80 kernel (98,688 B of shared memory, fits the 101,376 B limit), per call 1.26-1.41x over the Pallas row with its layout copies at 512-2048 tokens (1.19x at 1024); per seed with the row named, OpenFold3 weights, interleaved with the row off: 1.04x at 512, 1.055x at 1024, 1.125x at 1536 tokens. Output differs from the Pallas row at bf16 rounding (max 7.8e-3). Geometry: head dim 32 small-S (S <= 1280, every in-model pair-stack call) is 2 pair rows x 64 queries per CTA, 49,536 bytes, two CTAs per SM (the kit's 4 x 64 needs 74,112 bytes: one CTA, four warps, per SM on this card): per call 14-15 % faster than the kit's geometry at 512-1280 tokens, 1.38x over the Pallas row at 1024; the large-S geometry is the kit's (no variant was faster at 1536 / 2048). Card limits measured: mma.sync bf16 to fp32 249 TFLOPS, ex2 7.7 Texp/s, DRAM 1.49 TB/s, L2 4.7 TB/s; the kernel runs at 150 TFLOPS at 1024 tokens. OPT-IN (AF3_FASTER_TRIATTN_ROWS=1): end to end the effect on a quiet card is about zero (OpenFold3, interleaved off / on, final geometry: 1024 tokens 18.20 -> 18.53 s, hrh1 4.86 -> 4.92 s, 1536 tokens 44.70 -> 44.40 s) although the kernel is faster per call; earlier sessions on a power-capped card measured 1.04-1.12x. Nsight Compute at 1024 tokens: L2 throughput 72 % (the fp32 pair bias is re-read by every CTA), tensor pipe 40 %, 79 % of scheduler cycles without an eligible warp, 8 warps per SM (219 registers, 49.5 KB shared memory) (2x128 build): the row is on by default (it was opt-in: the earlier sm_120 build, 2 x 64 below 1280 tokens and the kit's 4 x 128 above, was 1 % slower per seed than the row-shared core with the 128-wide query block at 768 / 1024 tokens). RTX 5090 card ceiling (mma.sync m16n8k16 bf16, no memory traffic): 261 TFLOPS on 170 SMs, flat from 8 warps per SM; the kernel is bound by the tensor pipe, and by ptxas' order of exponentials and tensor instructions. Per call, ms, row-shared core / the earlier 4 x 128 kernel with early pack / this build: 384 tokens 0.211 / 0.218 / 0.197, 512 0.449 / 0.463 / 0.415, 768 1.487 / 1.379 / 1.268, 1024 3.319 / 3.091 / 2.886, 1536 11.90 / 10.36 / 9.76, 2048 27.05 / 24.24 / 23.06. The steps: row sums by arithmetic instead of the ones-column mma, with the pack moved so that exponentials and tensor instructions interleave (6 % per call at 1024 tokens); bias as bf16 with two independent 2 x 128 CTAs per SM (4.6 %); the ring refill issued inside the second phase, so that the tensor pipe does not idle behind the per-half barrier (2 %). Accuracy against a float64 reference as the kit's kernel (max error 0.0099, RMS 0.0013 over six mask / bias cases at 200 and 512 tokens). Per seed against the default without the row, 3 seeds, run twice: AlphaFold 3 weights 512 tokens 3.779 / 3.773 -> 3.743 / 3.743 s, 768 8.322 / 8.325 -> 8.157 / 8.161 s (1.020x), 1024 15.058 / 15.078 -> 14.588 / 14.583 s (1.033x), 1536 37.714 / 37.746 -> 36.189 / 36.211 s (1.042x), 2048 75.949 / 75.921 -> 72.194 / 72.112 s (1.052x); OpenFold3 weights 768 8.35 / 8.36 -> 8.20 / 8.19 s, 1024 15.20 / 15.19 -> 14.71 / 14.69 s (1.034x), 1536 38.79 / 38.82 -> 37.70 / 37.25 s, 2048 78.03 / 78.04 -> 74.15 / 74.21 s (1.052x). 25 real inputs, 2 seeds: no input further from the default than its own seeds are from each other (median CA RMSD 0.04 A against 0.53 A seed to seed in the pLDDT >= 80 group). In-model the card runs at its 500 W power limit (clock 2.6-2.7 GHz against 3.0 GHz for the kernel alone). the size gate lowered from 400 to 256 tokens: below 400 the provider's own kernel served (291 us per call at 384 tokens with two layout copies around it, against 197 us for the row). RTX 5090, per seed, gate 400 / gate 0, 3 seeds, run twice: AlphaFold 3 weights 64 tokens 0.466 / 0.466 -> 0.486 / 0.485 s (0.96x), 128 0.656 / 0.655 -> 0.675 / 0.671 s (0.97x), 192 1.028 / 1.024 -> 1.045 / 1.043 s (0.98x), 256 1.412 / 1.411 -> 1.343 / 1.342 s (1.051x), 320 1.919 / 1.921 -> 1.798 / 1.798 s (1.068x), 384 2.672 / 2.672 -> 2.396 / 2.398 s (1.115x); OpenFold3 weights 128 0.687 / 0.683 -> 0.703 / 0.703 s, 256 1.450 / 1.449 -> 1.380 / 1.380 s (1.050x), 320 1.959 / 1.963 -> 1.837 / 1.837 s (1.067x), 384 2.704 / 2.717 -> 2.438 / 2.436 s (1.112x). Nine real inputs of 128-384 tokens, 2 seeds: 1.05-1.13x at 256-384 tokens, median CA deviation 0.03 A against 0.50 A between seeds, no input above its seed spread. Not for 8.9: RTX 4090 1.02x at 384 tokens (2.998 / 2.986 -> 2.928 / 2.944 s), 1.00x at 256 and 320, 0.95-0.975x at 64-192."
+      },
+      "levers": [
+        "pairfuse",
+        "diffusion_unroll",
+        "template_dedup",
+        "of3_logits_hoist",
+        "atom_keys",
+        "dit_rowshared",
+        "triattn_rows",
+        "dit_cond_merge",
+        "dit_gemm",
+        "dit_flat",
+        "msa_rows",
+        "atom_rows"
+      ],
+      "evidence_defaults": "RTX 5090, full size ladder (largest bucket 2816 tokens, 3072 out of memory). UNROLL 1024:full,mem400:full,*:inner (resolves to about 2250 tokens with the card's 32 GB): the diffusion head fully unrolled against the nested stacks only, per seed off / on run twice with 3 seeds, 1.055x at 1152 tokens (23.60 / 23.60 -> 22.37 / 22.37 s), 1.049x at 1280, 1.045x at 1536, 1.04x at 2048; without the bound it runs out of memory at 2816 tokens (1.034-1.038x at 2304 and 2560, which the bound gives up). dit_rowshared from 1280 tokens (DIT_MIN_TOKENS): off / on run twice, 1.00x at 256-768 tokens, 1.01x at 1024, 1.021x at 1280 (29.38 / 29.42 -> 28.79 / 28.80 s), 1.025x at 1536, 1.03x at 2048, 1.023x at 2304-2816. Both together 1.08x at 1536 and 2048. 30 real inputs of 128-2240 tokens, 2 seeds (with the CUDA triangle-attention row on as well): 1.08-1.13x at 1088-2240 tokens, median CA deviation 0.13 A against 4.2 A between seeds, no input above its seed spread, best ranking score changed by 0.0013 on average. The CUDA triangle-attention row stays opt-in: 0.985-0.99x per seed at 512-1280 tokens, 1.00-1.01x at 1536-2816.",
+      "evidence_unroll_openfold3": "RTX 5090, OpenFold3 weights, synthetic inputs. With the hoisted per-block pair logits (of3_logits_hoist) and every stack unrolled, every block index is a constant and XLA copies the 24 blocks' logits out of the resident [24, 16, N, N] array in one kernel with constant byte offsets (loop_dynamic_slice_fusion, 24 outputs). ptxas 12.9.86 miscompiles that kernel at its default optimisation level once an offset reaches 2^32 (from 1709 tokens). The kernels XLA emitted, run alone through the CUDA driver on known data: 512, 1024, 1152, 1280, 1408, 1536 and 1664 tokens correct; 1856, 1984 and 2112 illegal memory access, 2048 two of 24 outputs never written; each of them correct when built with ptxas -O0 or by the driver's PTX compiler; from about 2144 tokens ptxas segfaults on the kernel (reproduced without a GPU). In the model: NaN at 2112 (7 of 7 runs, two sequences) and at 1984 in one of two lever sets, a ptxas crash at compile at 2176 and 2240, and completed runs at 1856 and 2048 whose logits must have been wrong. Only programs fully unrolled above 1708 tokens build this kernel, i.e. the memory-bound plan (mem400), not the plan 1024:full,*:inner. Fix in levers/hoist_logits.py: the block index is kept a run-time value at every size, so XLA does not build the kernel. With it, full unroll forced: 2112 99.7 s per seed (inner unroll 101.0), 2176 105.6 (106.9), 2240 112.6 (112.6). Cost of the fix, off / on per seed: 512 tokens 4.84 / 4.85 s, 1024 17.87 / 17.93 s, 1856 70.25 / 70.34 s, 2048 86.67 / 86.67 s. AlphaFold 3 weights have no per-block logits and never build that kernel.",
+      "evidence_unroll_openfold3_plan": "OpenFold3 weights, the memory-bound full unroll above 1024 tokens against the nested stacks only, per seed, inner / plan run twice with 3 seeds: RTX 5090 0.997x at 1152 (22.72 / 22.80 -> 22.83 / 22.84 s), 0.996x at 1536, 0.997x at 1856, 0.999x at 2112; a second RTX 5090 0.99-1.00x at 1152-1856; RTX 5080 0.998x at 1152 and 1280; RTX 4090 0.97-1.00x at 1152-1856; RTX 3090 Ti 1.00x at 1152-1792; RTX 4070 Ti SUPER 1.00x at 1152 and 1408; RTX 4070 SUPER and RTX 4070 0.997-1.00x at 1152 and 1280; NVIDIA GB10 0.98x at 1152. The first seed takes 2-13 s longer fully unrolled. On the GB10 the fully unrolled 2112-token program was stopped by the host's out-of-memory killer after the first seed; on the nested stacks it completes (432 / 468 s). The GB10's own ptxas (aarch64, 12.9) miscompiles the 24-output slice kernel as on x86-64 (1856 and 2112 illegal access, 2048 wrong; -O0 and the driver's compiler correct). Hence diffusion_unroll drops the memory-bound entry of a profile's plan for models with per-block pair layer norm (OpenFold3); a plan set through AF3_FASTER_UNROLL is used as given. Up to 1024 tokens (RTX 5090, nested stacks only against fully unrolled, per seed run twice): 128 tokens 1.030 / 1.030 -> 1.019 / 1.020 s, 256 2.150 / 2.150 -> 2.132 / 2.135 s, 512 4.75 / 4.79 -> 4.74 / 4.75 s, 768 10.06 / 10.07 -> 10.04 / 10.05 s, 1024 17.49 / 17.51 -> 17.53 / 17.53 s (at most 1.011x), while the first seed takes 2.2-4.3 s longer fully unrolled. Hence these models run the nested stacks only (*:inner) at every size unless a plan is set through the environment",
+      "evidence_ptxas_versions": "RTX 5090, the dumped 24-output slice kernels (1664 / 1856 / 1984 / 2048 / 2112 tokens) alone, built at the default optimisation level by ptxas from NVIDIA's nvidia-cuda-nvcc wheels: 12.8.61 and 12.8.93 (PTX version line lowered from 8.8 to 8.7, which they need), 12.9.86, 13.0.48 and 13.0.88 all give the same defect (correct at 1664, illegal access or unwritten outputs from 1856); 13.5.37 is correct at every size. JAX's CUDA 12 wheels ship 12.9.86, so the fix in levers/hoist_logits.py (block index kept a run-time value) stays unconditional",
+      "evidence_dit_below_1280": "DIT_MIN_TOKENS stays 1280, RTX 5090, AlphaFold 3 weights, off / on run twice with 3 seeds: 768 tokens 9.68 / 9.71 -> 9.69 / 9.69 s (1.00x), 1024 17.02 -> 16.91 s (1.007x), 1152 22.25 -> 22.02 s (1.011x): below the 2 % rule; 512 tokens 4.51 -> 4.50 s (1.00x)",
+      "dit_gemm": {
+        "by_cores": {
+          "84": {
+            "qkvg": [
+              [
+                320,
+                "64,64,32,4,4"
+              ],
+              [
+                640,
+                "64,128,32,8,3"
+              ],
+              [
+                1280,
+                "128,64,32,8,4"
+              ],
+              [
+                1920,
+                "128,64,32,8,3"
+              ],
+              [
+                2560,
+                "64,64,32,4,3"
+              ],
+              [
+                3840,
+                "64,128,32,4,3"
+              ],
+              [
+                5120,
+                "64,128,32,8,3"
+              ],
+              [
+                7680,
+                "64,64,32,4,3"
+              ]
+            ],
+            "out": [
+              [
+                320,
+                "32,128,32,4,4"
+              ],
+              [
+                640,
+                "32,64,32,4,4"
+              ],
+              [
+                1280,
+                "32,128,32,4,4"
+              ],
+              [
+                1920,
+                "64,64,64,4,3"
+              ],
+              [
+                2560,
+                "64,128,32,8,3"
+              ],
+              [
+                3840,
+                "64,64,32,4,4"
+              ],
+              [
+                7680,
+                "64,128,32,8,3"
+              ]
+            ],
+            "trans": [
+              [
+                320,
+                "64,64,64,4,3"
+              ],
+              [
+                640,
+                "64,128,64,8,4"
+              ],
+              [
+                1280,
+                "64,64,32,4,4"
+              ],
+              [
+                1920,
+                "64,64,64,4,3"
+              ],
+              [
+                2560,
+                "128,64,32,4,3"
+              ],
+              [
+                3840,
+                "64,64,64,4,3"
+              ],
+              [
+                5120,
+                "64,128,64,8,3"
+              ],
+              [
+                7680,
+                "128,64,64,4,3"
+              ]
+            ],
+            "glu": [
+              [
+                320,
+                "64,32,64,4,4"
+              ],
+              [
+                640,
+                null
+              ],
+              [
+                1280,
+                "128,32,64,4,3"
+              ],
+              [
+                1920,
+                "128,32,32,4,3"
+              ],
+              [
+                3840,
+                null
+              ],
+              [
+                7680,
+                "64,64,32,4,3"
+              ]
+            ]
+          },
+          "170": {
+            "qkvg": [
+              [
+                320,
+                "64,128,32,8,4"
+              ],
+              [
+                640,
+                "64,64,64,4,3"
+              ],
+              [
+                1920,
+                "64,128,32,8,3"
+              ],
+              [
+                2560,
+                "64,128,32,4,4"
+              ],
+              [
+                3840,
+                "128,64,32,8,4"
+              ],
+              [
+                5120,
+                "128,128,32,4,3"
+              ],
+              [
+                7680,
+                "128,64,64,8,3"
+              ],
+              [
+                10240,
+                "64,128,32,4,3"
+              ]
+            ],
+            "out": [
+              [
+                640,
+                "64,32,32,4,4"
+              ],
+              [
+                1280,
+                "128,64,64,8,3"
+              ],
+              [
+                2560,
+                "64,64,64,4,3"
+              ],
+              [
+                3840,
+                "64,64,32,4,3"
+              ],
+              [
+                5120,
+                "128,64,64,4,3"
+              ],
+              [
+                7680,
+                "64,64,64,4,3"
+              ],
+              [
+                10240,
+                "128,128,32,4,3"
+              ]
+            ],
+            "trans": [
+              [
+                320,
+                "32,64,32,8,4"
+              ],
+              [
+                640,
+                "128,32,64,4,4"
+              ],
+              [
+                1280,
+                "64,128,64,8,4"
+              ],
+              [
+                3840,
+                "64,64,64,4,3"
+              ],
+              [
+                5120,
+                "128,64,64,8,3"
+              ],
+              [
+                7680,
+                "64,64,64,4,3"
+              ],
+              [
+                10240,
+                "128,64,32,4,4"
+              ]
+            ],
+            "glu": [
+              [
+                320,
+                "64,64,32,4,4"
+              ],
+              [
+                640,
+                "64,32,64,4,4"
+              ],
+              [
+                1280,
+                "128,32,32,4,3"
+              ],
+              [
+                3840,
+                "64,64,32,4,3"
+              ],
+              [
+                5120,
+                "128,64,32,4,4"
+              ]
+            ]
+          }
+        },
+        "evidence": "Tiles: tools/sweep_dit_gemm.py on each card (per-call time against cuBLAS and against tokamax's own SwiGLU tile), tools/make_dit_gemm_table.py. Per seed with the lever over the same set without it (AlphaFold 3 weights, off / on run twice, 3 seeds, 64 / 128 / 256 / 512 / 1024 tokens): RTX 5090 1.11 / 1.12 / 1.18 / 1.03 / 1.02x; RTX 5080 1.16 / 1.08 / 1.04 / 1.04 / 1.00x. Output against the set without it on real inputs: README, 'Output: within seed-to-seed spread'."
+      },
+      "evidence_padding": "msa_rows and atom_rows as defaults, AlphaFold 3 weights, synthetic inputs with a 33-row alignment and 8.2-8.6 atoms per token, per seed, 3 seeds. The defaults of before against the new ones, each run twice (one pass above 1024 tokens on the slowest cards): RTX 5090 0.54 -> 0.50 s / 0.76 -> 0.69 s / 1.62 -> 1.46 s / 4.33 -> 3.87 s / 16.77 -> 15.47 s / 40.95 -> 38.60 s / 80.91 -> 77.38 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.072 / 1.107 / 1.115 / 1.120 / 1.084 / 1.061 / 1.046x); RTX 5090 (repeat) 0.55 -> 0.52 s / 0.78 -> 0.70 s / 1.63 -> 1.47 s / 4.26 -> 3.81 s / 16.57 -> 15.30 s / 40.90 -> 38.63 s / 81.10 -> 77.63 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.068 / 1.107 / 1.110 / 1.119 / 1.083 / 1.059 / 1.045x); RTX 5080 0.70 -> 0.64 s / 1.19 -> 1.07 s / 2.81 -> 2.46 s / 8.09 -> 7.14 s / 31.98 -> 29.21 s / 77.33 -> 72.52 s at 64 / 128 / 256 / 512 / 1024 / 1536 tokens (1.092 / 1.112 / 1.145 / 1.133 / 1.095 / 1.066x). Each lever on top of the one before (ladder with token_logits_hoist on, run twice): RTX 5090: msa_rows 1.012 / 1.022 / 1.030 / 1.034 / 1.034x, atom_rows 1.058 / 1.081 / 1.085 / 1.083 / 1.050x; RTX 5090 (repeat): msa_rows 1.013 / 1.022 / 1.026 / 1.036 / 1.033x, atom_rows 1.054 / 1.083 / 1.080 / 1.080 / 1.050x; RTX 5080: msa_rows 1.018 / 1.023 / 1.034 / 1.041 / 1.037x, atom_rows 1.069 / 1.086 / 1.110 / 1.091 / 1.055x. Real inputs (2 seeds x 5 samples, alignments deeper than 512 rows, so msa_rows does nothing there), new defaults over the previous ones: RTX 5090 1.06x on 30 inputs of 128-2240 tokens, median CA deviation 0.01 A on the inputs with pLDDT >= 80 against 0.56 A between seeds (largest 0.11 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 5090 (repeat) 1.07x on 25 inputs of 128-1216 tokens, median CA deviation 0.01 A on the inputs with pLDDT >= 80 against 0.54 A between seeds (largest 0.16 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 5080 1.08x on 25 inputs of 128-1216 tokens, median CA deviation 0.01 A on the inputs with pLDDT >= 80 against 0.53 A between seeds (largest 0.06 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_atom_keys_window": "ATOM_KEYS=window (the atom attention reads each subset's 128-key window in place from the per-atom keys and values, extra/atom_window.py), AlphaFold 3 weights, per seed proj / window on top of token_logits_hoist + msa_rows + atom_rows, 3 seeds, each repeat of the chain: RTX 5090 64: 1.008 / 1.008, 128: 1.010 / 1.009, 256: 1.007 / 1.012, 512: 1.007 / 1.005, 1024: 1.007 / 1.007; RTX 5090 (repeat) 64: 1.010 / 1.008, 128: 1.004 / 1.009, 256: 1.007 / 1.008, 512: 1.005 / 1.010, 1024: 1.007 / 1.009; RTX 5080 64: 1.003 / 1.008, 128: 1.005 / 1.012, 256: 1.010 / 1.007, 512: 1.011 / 1.011, 1024: 1.009 / 1.009. No size with both repeats at 2 %: proj stays the plan of this capability (the setting is there for a run: AF3_FASTER_ATOM_KEYS=window).",
+      "evidence_dit_flat": "dit_flat as a default, AlphaFold 3 weights on the google-deepmind tree, synthetic inputs, per seed, 3 seeds: the defaults without it against the defaults with it, each run twice (one pass at the sizes of the slowest cards): RTX 5090 0.50 -> 0.47 s / 0.69 -> 0.65 s / 1.46 -> 1.41 s / 3.88 -> 3.76 s / 15.48 -> 15.11 s / 38.71 -> 37.89 s / 77.45 -> 76.22 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.064 / 1.051 / 1.030 / 1.031 / 1.025 / 1.022 / 1.016x; lowest single pass 1.015x); RTX 5090 (repeat) 0.52 -> 0.48 s / 0.70 -> 0.67 s / 1.47 -> 1.42 s / 3.81 -> 3.68 s / 15.29 -> 14.92 s / 38.69 -> 37.92 s / 77.68 -> 76.66 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.084 / 1.051 / 1.034 / 1.035 / 1.025 / 1.020 / 1.013x; lowest single pass 1.012x); RTX 5080 0.64 -> 0.58 s / 1.08 -> 1.02 s / 2.47 -> 2.39 s / 7.16 -> 6.96 s / 29.26 -> 28.67 s / 72.14 -> 70.69 s at 64 / 128 / 256 / 512 / 1024 / 1536 tokens (1.117 / 1.056 / 1.034 / 1.030 / 1.021 / 1.020x; lowest single pass 1.019x). Real inputs (2 seeds x 5 samples), defaults with it over defaults without: RTX 5090 1.03x on 30 inputs of 128-2240 tokens, median CA deviation 0.02 A on the inputs with pLDDT >= 80 against 0.56 A between seeds (largest 0.28 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 5090 (repeat) 1.03x on 25 inputs of 128-1216 tokens, median CA deviation 0.02 A on the inputs with pLDDT >= 80 against 0.54 A between seeds (largest 0.19 A), inputs above their seed spread whole chain / confident residues 0 / 0; RTX 5080 1.03x on 25 inputs of 128-1216 tokens, median CA deviation 0.03 A on the inputs with pLDDT >= 80 against 0.54 A between seeds (largest 0.10 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_openfold3": "OpenFold3 weights on alphafold3-colabfold 3.1.7, fullFold CLI, synthetic inputs, 3 seeds, the chain run twice: the build's default levers as they were against dit_gemm + dit_cond_merge + dit_flat + msa_rows + atom_rows + the atom blocks' prepared step: RTX 5090 0.80 -> 0.50 s / 1.03 -> 0.72 s / 2.15 -> 1.43 s / 4.77 -> 3.80 s / 17.52 -> 15.21 s at 64 / 128 / 256 / 512 / 1024 tokens (1.581 / 1.441 / 1.501 / 1.257 / 1.152x); the key window over the gathered keys per pass 64: 1.014 / 1.015, 128: 1.094 / 1.016, 256: 0.992 / 0.999, 512: 1.007 / 1.008, 1024: 1.007 / 1.007; RTX 5090 (repeat) 0.83 -> 0.50 s / 1.08 -> 0.69 s / 2.16 -> 1.44 s / 4.71 -> 3.71 s / 17.63 -> 15.09 s at 64 / 128 / 256 / 512 / 1024 tokens (1.648 / 1.561 / 1.504 / 1.269 / 1.168x); the key window over the gathered keys per pass 64: 1.007 / 1.022, 128: 0.999 / 1.009, 256: 1.004 / 1.006, 512: 1.002 / 1.007, 1024: 1.007 / 1.009; RTX 5080 1.10 -> 0.60 s / 1.61 -> 1.03 s / 3.27 -> 2.40 s / 8.84 -> 6.96 s / 32.93 -> 28.69 s at 64 / 128 / 256 / 512 / 1024 tokens (1.830 / 1.562 / 1.361 / 1.269 / 1.148x); the key window over the gathered keys per pass 64: 0.983 / 0.994, 128: 0.997 / 0.998, 256: 1.005 / 1.005, 512: 1.016 / 1.012, 1024: 1.012 / 1.001.",
+      "evidence_between_64": "PAIR_RAGGED=1, DITGEMM_RAGGED=1 and DITATTN_RAGGED=1 (token buckets between multiples of 64), AlphaFold 3 weights, real inputs with their own alignments, 2 seeds x 5 samples, speed-up of the listed bucket over the input's default bucket (the next multiple of 64). RTX 5090: 30 (input, bucket) pairs over 22 inputs of 110-1068 tokens. Buckets that are multiples of 32: 15 pairs, geometric mean 1.086x (1.040-1.210x); multiples of 16 only: 15 pairs, 1.067x (1.002-1.202x); none slower than its default bucket; over the same bucket with the settings off 1.06-1.33x. Output with the settings on against off at the same bucket: median CA RMSD 0.16 A where two seeds differ by 2.18 A, 0 of 30 pairs above their seed-to-seed difference; against the default bucket 0.07 A (2.16 A); mean pLDDT 0.02 apart on average (two seeds: 0.59), best ranking score 0.0006 (0.0187). Controls at multiples of 64 (kras at 192, egfr at 1216 tokens): bit-identical output, 1.049 / 1.049 s and 22.70 / 22.73 s per seed. RTX 5080: 12 pairs, multiples of 32 1.092x (1.043-1.213x), multiples of 16 only 1.119x (1.061-1.183x), on against off 0.35 A where two seeds differ by 12.79 A, 0 of 12 above. DITATTN_RAGGED (it acts from DIT_MIN_TOKENS on), RTX 5090, s per seed at the default bucket / at the listed bucket with the first two settings / with all three: hspa8_x2 (1292 tokens) 1344: 27.85 / 1296: 27.59 / 26.93; gapdh_x6 (2010 tokens) 2048: 73.52 / 2016: 74.27 / 72.39; CA RMSD of the third setting on against off 0.06 A and 0.11 A (two seeds: 39.5 A and 32.1 A). Smallest sizes: 40 tokens at 48 against 64: 0.446 against 0.465 s; 70 tokens at 80 against 128: 0.499 against 0.645 s. PAIR_RAGGED=all (the flat tiles at multiples of 64 too): 17.82 against 17.79 s at 1088 tokens, 7.15 against 7.14 s at 704, 2.46 against 2.46 s at 384, so the kit's kernels stay at those sizes. One more bucket compiles in 24.6 s (a multiple of 64: 24.2 s) and has paid after a median of 68 seeds when compiled for one input alone. OpenFold3 weights through fullFold with --buckets (6 inputs of 147-920 tokens, multiples of 16): 1.04-1.11x per seed, geometric mean 1.071x; median CA deviation from the default buckets 0.03 A, none above the seed-to-seed difference. Through fullFold, 152 ligand complexes of one receptor (346-391 tokens), 1 seed: 2.55 s per job at fullFold's own buckets, 2.50 s with --buckets 368,400; mean pLDDT 84.3 in both. Buckets at the exact token count are no faster than the next multiple of 16 in three of four cases (329 tokens: 2.13 s at 329, 2.04 s at 336; 1068 tokens: 18.41 s at 1068, 17.69 s at 1072)."
+    },
+    "12.1": {
+      "tiles_from": "12.0",
+      "levers": [
+        "pairfuse",
+        "diffusion_unroll",
+        "template_dedup",
+        "of3_logits_hoist",
+        "atom_keys",
+        "dit_rowshared",
+        "triattn_rows",
+        "dit_cond_merge",
+        "dit_gemm",
+        "dit_flat",
+        "msa_rows",
+        "atom_rows"
+      ],
+      "settings": {
+        "LAUNCH_ROWATTN": "bq=128",
+        "DIT_MIN_TOKENS": "640",
+        "UNROLL": "1024:full,mem400:full,*:inner"
+      },
+      "evidence": "NVIDIA GB10: the kit has no table for 12.1 (it refuses to start there), so the entry starts from the 12.0 table and adds rows measured on the card: triangle multiplication 32-wide tile, 4 warps, 2 stages (1.06-1.28x per call over the 12.0 row at 384-2048 tokens), attention with the 128-wide query block (1.03-1.33x at 256-1920 tokens with 3 stages; 1.52x at 2048, where 2 stages win). In the model these rows change nothing on 12.x (the model runs the cd_trimul and row-shared kernels): output bit-identical, within noise at 512-2048 tokens. LAUNCH_ROWATTN bq=128: 1.02x at 1024, 1.06x at 1536 and 1.02x at 2048 tokens, output bit-identical. The GB10 repeats identical runs to within 3 % at 512 tokens and 6 % at 2048 tokens",
+      "tiles": {
+        "source": "NVIDIA GB10 bf16 sweeps (jax 0.10.2, tools/sweep_tiles.py): full grid at 256-1024, finalists in three passes at 256-2048 with the f32 reference check; on top of the 12.0 table, whose rows serve below 256 and above 2048 tokens",
+        "trimul": {
+          "t1": 32,
+          "w1": 4,
+          "s1": 2,
+          "t2": 32,
+          "w2": 4,
+          "s2": 2,
+          "ein": "xla"
+        },
+        "trimul_by_n": {
+          "64-192/64": {
+            "t1": 64,
+            "w1": 4,
+            "s1": 2,
+            "t2": 64,
+            "w2": 4,
+            "s2": 2,
+            "ein": "xla"
+          },
+          "2112-5120/64": {
+            "t1": 64,
+            "w1": 4,
+            "s1": 2,
+            "t2": 64,
+            "w2": 4,
+            "s2": 2,
+            "ein": "xla"
+          }
+        },
+        "attn_by_n": {
+          "256-896/128": {
+            "t1": 32,
+            "w1": 4,
+            "t2": 32,
+            "w2": 4,
+            "bq": 128,
+            "bk": 32,
+            "wa": 4,
+            "sa": 3
+          },
+          "1280-1920/128": {
+            "bq": 128,
+            "bk": 32,
+            "wa": 4,
+            "sa": 3
+          },
+          "2048": {
+            "bq": 128,
+            "bk": 32,
+            "wa": 4,
+            "sa": 2
+          }
+        }
+      },
+      "evidence_defaults": "NVIDIA GB10, the two defaults that differ from 12.0. dit_rowshared from 640 tokens (DIT_MIN_TOKENS): per seed off / on run twice with 3 seeds, 1.04x at 640 tokens (36.5 / 36.7 -> 35.3 / 34.9 s), 1.058x at 704, 1.06-1.075x at 768-3072 (1.00x at 256, 1.02x at 512; 0.92-0.98x on real inputs of 128-192 tokens, hence the bound); 25 real inputs: none above its seed spread. UNROLL 1024:full,mem400:full,*:inner (resolves to 4299 tokens with the card's 115 GiB): the diffusion head fully unrolled against the nested stacks only, off / on run twice, 1.078x at 1152 tokens (116.7 / 116.8 -> 108.2 / 108.4 s), 1.075x at 1536, 1.066x at 2048, 1.053x at 3072 (1.093x there together with dit_rowshared). Both together on 12 real inputs of 832-2240 tokens, 2 seeds, against the defaults before: 1.06-1.07x at 832-960 tokens (dit_rowshared alone), 1.12-1.16x at 1088-2240; median CA deviation 0.17 A against 29 A between seeds, no input above its seed spread, best ranking score changed by 0.0004 on average. Memory: 4096 tokens fully unrolled 2559 s per seed (kit levers 3261 s), 4608 tokens (above the bound: nested stacks only) 3555 s, 2 seeds each, no out-of-memory warning. LAUNCH_ROWATTN bq=128 at token counts that 128 does not divide (the lever dropped to the 64-wide block there before, the kernel masks the short last block): per seed, old / new run twice with 3 seeds, 704 tokens 40.92 / 40.85 -> 41.02 / 40.96 s, 960 72.93 / 72.91 -> 70.70 / 70.53 s (1.03x), 1088 94.87 / 94.67 -> 92.42 / 92.07 s (1.03x), 1344 147.49 / 147.21 -> 140.57 / 140.69 s (1.05x), 1856 308.9 / 306.9 -> 289.9 / 289.4 s (1.06x); output bit-identical at every size.",
+      "triattn_xla": {
+        "by_cc": {
+          "arch": "sm_120",
+          "order": [
+            "cuda_80"
+          ],
+          "rules": {
+            "cuda_80": {
+              "auto_head_dims": [
+                32
+              ],
+              "min_S": 960,
+              "masked": {
+                "min_S": 960,
+                "why": "NVIDIA GB10, per seed against the row-shared core: nothing at 448-512 tokens, 1.02-1.05x from 704-1344 tokens where 128 does not divide the token count, 1.00x at 1024 and 1.014x at 2048, 1.04x at 2304, 1.09x at 2560, 1.19x at 4096"
+              },
+              "why": "head_dim 32 (the pair stack) measured on the NVIDIA GB10"
+            }
+          },
+          "rows_doc": "cuda_80 = the kit's sm_80 CUDA kernel compiled for sm_120 and aarch64 by af3-faster (bin/cuda/sm_120/aarch64, with the aarch64 launcher bin/launcher/ffi-0.3/aarch64); below min_S the row-shared core serves"
+        },
+        "cells_from": "9.0",
+        "bridge_ahead": [
+          "cuda_80"
+        ],
+        "evidence": "NVIDIA GB10: the sm_120 library and the XLA-FFI launcher built on the card for aarch64 from the kit's sources (tools/build_triattn_sm120.py, csrc/build.py launcher); the row serves 10 of the 14 attention sites. Per seed, AlphaFold 3 weights, 3 seeds, off / on run twice against the default set without the row. Token counts that 128 divides: 512 24.07 / 24.30 -> 24.28 / 24.36 s, 1024 78.70 / 78.78 -> 78.81 / 78.77 s (1.00x), 2048 356.3 / 358.7 -> 351.7 / 353.2 s (1.014x), 2304 489.8 / 491.8 -> 472.9 / 471.0 s (1.04x), 2560 650.4 / 646.5 -> 591.7 / 596.3 s (1.09x), 3072 1041.9 / 1023.3 -> 944.8 / 969.3 s (1.06-1.10x), 4096 2521 -> 2112 s (1.19x, one pair, 2 seeds). Token counts that 128 does not divide, against the row-shared core with its 128-wide query block (the launch in use): 704 41.0 -> 40.0 s (1.025x), 960 70.6 -> 69.3 s (1.02x), 1088 92.2 -> 89.4 s (1.03x), 1344 140.6 -> 133.2 s (1.055x), 1856 289.6 -> 279.7 s (1.035x); 448 tokens 19.8 -> 19.9 s. min_S 960: the first measured size with 2 % whose neighbours are not slower. 7 real inputs of 1088-2240 tokens, 2 seeds, row on against off: CA deviation on the confident residues 0.03-0.69 A against 0.33-34.7 A between seeds, none above its seed spread there (one, pik3ca, above it over all residues: 1.78 against 0.72 A); best ranking score changed by 0.0012 on average.",
+        "by_cc_replace": true
+      },
+      "evidence_padding": "msa_rows and atom_rows as defaults, AlphaFold 3 weights, synthetic inputs with a 33-row alignment and 8.2-8.6 atoms per token, per seed, 3 seeds. The defaults of before against the new ones, each run twice (one pass above 1024 tokens on the slowest cards): NVIDIA GB10 1.82 -> 1.38 s / 3.29 -> 2.39 s / 8.39 -> 6.88 s / 23.96 -> 19.87 s / 78.64 -> 71.21 s / 177.89 -> 164.79 s / 353.51 -> 331.82 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.318 / 1.373 / 1.219 / 1.206 / 1.104 / 1.079 / 1.065x). Each lever on top of the one before (ladder with token_logits_hoist on, run twice): NVIDIA GB10 (at 128 / 512 tokens): msa_rows 1.032 / 1.021x, atom_rows 1.275 / 1.174x. Real inputs (2 seeds x 5 samples, alignments deeper than 512 rows, so msa_rows does nothing there), new defaults over the previous ones: NVIDIA GB10 1.14x on 25 inputs of 128-1216 tokens, median CA deviation 0.01 A on the inputs with pLDDT >= 80 against 0.50 A between seeds (largest 0.11 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_atom_keys_window": "ATOM_KEYS=window (the atom attention reads each subset's 128-key window in place from the per-atom keys and values, extra/atom_window.py), AlphaFold 3 weights, per seed proj / window on top of token_logits_hoist + msa_rows + atom_rows, 3 seeds, each repeat of the chain: NVIDIA GB10 128: 1.037 / 1.039, 512: 1.052 / 1.016. Both repeats at 2 % or more: NVIDIA GB10 at 128; the lowest single repeat is 1.016x. Bit-identical to proj (RTX 5090 and RTX 4090, 128 and 512 tokens, and the kernel alone against the gathered path incl. inputs with fewer atoms than one key window). Hence the plan of this capability.",
+      "evidence_dit_flat": "dit_flat as a default, AlphaFold 3 weights on the google-deepmind tree, synthetic inputs, per seed, 3 seeds: the defaults without it against the defaults with it, each run twice (one pass at the sizes of the slowest cards): NVIDIA GB10 1.39 -> 1.14 s / 2.38 -> 2.11 s / 6.85 -> 6.55 s / 19.85 -> 18.96 s / 71.07 -> 68.54 s / 164.73 -> 159.75 s / 337.80 -> 324.31 s at 64 / 128 / 256 / 512 / 1024 / 1536 / 2048 tokens (1.223 / 1.128 / 1.045 / 1.047 / 1.037 / 1.031 / 1.042x; lowest single pass 1.031x). Real inputs (2 seeds x 5 samples), defaults with it over defaults without: NVIDIA GB10 1.05x on 25 inputs of 128-1216 tokens, median CA deviation 0.02 A on the inputs with pLDDT >= 80 against 0.50 A between seeds (largest 0.10 A), inputs above their seed spread whole chain / confident residues 0 / 0.",
+      "evidence_openfold3": "OpenFold3 weights on alphafold3-colabfold 3.1.7, fullFold CLI, synthetic inputs, 3 seeds, the chain run twice: the build's default levers as they were against dit_gemm + dit_cond_merge + dit_flat + msa_rows + atom_rows + the atom blocks' prepared step: NVIDIA GB10 4.41 -> 2.40 s / 26.09 -> 19.39 s at 128 / 512 tokens (1.836 / 1.345x).",
+      "evidence_dit_gemm": "NVIDIA GB10 (48 SMs), AlphaFold 3 weights, synthetic inputs, 3 seeds, the default set against the default set without the lever, run twice. dit_gemm with the table of the tile sweep (a tile for every row count, each faster per call than cuBLAS): 0.988 / 1.032 at 64, 1.000 / 0.980 at 128, 0.994 / 1.002 at 256, 0.998 / 1.002 at 512, 1.002 / 0.998 at 1024 tokens (seconds per seed with the table 1.15 / 1.09, 2.10 / 2.14, 6.63 / 6.59, 19.20 / 19.12, 68.70 / 68.85): no size gains 2 % in both passes, so the table is not kept and the products stay on cuBLAS as in the kit (the same result on the H100, where the whole table was slower at 64 and 128 tokens). dit_cond_merge: 0.986 / 1.016 at 64, 1.011 / 0.987 at 128, 1.003 / 1.022 at 256, 0.999 / 0.998 at 512, 1.004 / 0.998 at 1024: the same speed on this card; it stays in the lever set that every card shares. The outputs of all six runs are bit-identical."
+    }
+  },
+  "evidence_validated_colabfold": "alphafold3-colabfold 3.1.7 with OpenFold3 weights, RTX 5090, per seed off / on run twice with 3 seeds: atom_keys 1.064x at 512 tokens (5.05 / 5.07 -> 4.75 / 4.75 s), 1.039x at 1024, 1.024x at 1536, 1.017x at 2048; dit_rowshared 1.028x at 1536 (43.43 / 43.46 -> 42.24 / 42.29 s) and 1.027x at 2048; NVIDIA GB10: dit_rowshared 1.05x at 704 tokens (45.7 -> 43.5 s) and about 1.05x at 1536 (noisy). 25 real inputs on the RTX 5090, 3 seeds, default set (with both) against the kit levers: 1.46x in inference time (1621 -> 1109 s), CA deviation at most 0.03 A on the confident residues (0.00 A median) against 0.1-29 A between seeds, no input above its seed spread",
+  "evidence_validated_colabfold": "alphafold3-colabfold 3.1.7, levers added to validated_builds: dit_gemm, dit_cond_merge, dit_flat, msa_rows, atom_rows (and atom_keys there now computes the atom blocks' conditioning terms once per sample and runs their step over prepared operands). msa_rows and atom_rows act for AlphaFold 3 and OpenFold3 weights only on this build (extra/model_gate.py): its other model families build their features in their own ways. Per card with OpenFold3 weights: compute_capability.<cc>.evidence_openfold3. The 25 real inputs with OpenFold3 weights (2 seeds x 5 samples, every sample against the same sample of the reference run with the default levers as they were, read against the distances between the reference's own seeds): RTX 5090, all levers: 1.160x over the set (234.2 -> 202.0 s), median CA deviation 0.04 A (0.03 A on the 16 inputs with pLDDT >= 80 against 0.35 A between seeds), inputs above their seed-to-seed distance 0, samples beyond the reference's largest seed-to-seed distance 0 of 250, mean pLDDT shift +0.01; RTX 5090 (repeat), all levers: 1.155x over the set (234.3 -> 203.0 s), median CA deviation 0.04 A (0.03 A on the 16 inputs with pLDDT >= 80 against 0.36 A between seeds), inputs above their seed-to-seed distance 0, samples beyond the reference's largest seed-to-seed distance 0 of 250, mean pLDDT shift +0.00; RTX 5090 (repeat), the package's defaults: 1.160x over the set (234.3 -> 202.1 s), median CA deviation 0.04 A (0.03 A on the 16 inputs with pLDDT >= 80 against 0.36 A between seeds), inputs above their seed-to-seed distance 0, samples beyond the reference's largest seed-to-seed distance 0 of 250, mean pLDDT shift +0.00; RTX 4090, all levers: 1.166x over the set (339.7 -> 291.3 s), median CA deviation 0.04 A (0.03 A on the 16 inputs with pLDDT >= 80 against 0.35 A between seeds), inputs above their seed-to-seed distance 0, samples beyond the reference's largest seed-to-seed distance 0 of 250, mean pLDDT shift -0.02; RTX 4090, with ATOM_KEYS=window: 1.167x over the set (339.7 -> 291.1 s), median CA deviation 0.04 A (0.03 A on the 16 inputs with pLDDT >= 80 against 0.35 A between seeds), inputs above their seed-to-seed distance 0, samples beyond the reference's largest seed-to-seed distance 0 of 250, mean pLDDT shift -0.02. Mixed chemistry (DNA duplexes, RNA, GDP + Mg, a SMILES ligand, heme, ATP with two phosphorylated residues, tRNA alone), RTX 5080: all levers: 0.53 A median over every heavy atom, 0 of 9 inputs above their seeds' distance; with the key window: 0.53 A median over every heavy atom, 0 of 9 inputs above their seeds' distance; package defaults: 0.53 A median over every heavy atom, 0 of 9 inputs above their seeds' distance; AlphaFold 3 weights, package defaults: 0.23 A median over every heavy atom, 0 of 9 inputs above their seeds' distance. Atom-dense inputs that take the 12- and 18-atoms-per-token lists and the stock 24, RTX 4090, package defaults against the default levers before: OpenFold3: 0.94 A, 0 of 4 above; AlphaFold 3 weights on the google-deepmind tree: 0.16 A, 0 of 4 above. AlphaFold 3 weights on this build, the 25 real inputs, RTX 5090 (repeat), package defaults against the default levers as they were: 1.160x over the set, median CA deviation 0.03 A, inputs above their seed-to-seed distance 0, samples beyond the largest 0 of 250."
+}

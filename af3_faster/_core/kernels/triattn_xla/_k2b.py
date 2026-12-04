@@ -5,6 +5,7 @@ set of the cell; the cubin is chosen by (arch, dtype, D, mask, BIAS16, divisibil
 import json
 import math
 import os
+import zipfile
 from typing import Dict, List, Optional
 
 from . import PKG_DIR, FALLBACK, Refused, binaries, cells
@@ -80,8 +81,9 @@ def cannot_serve(cc: str, dtype: str, D: int, SQ: int, SK: int, N: int, H: int, 
 def _load_cubin(arch: str, key: str) -> dict:
     m = cubin_index()[arch + "/" + key]
     if "bytes_" not in m:
-        with open(os.path.join(PKG_DIR, m["file"]), "rb") as fh:
-            data = fh.read()
+        folder, name = os.path.split(m["file"])
+        with zipfile.ZipFile(os.path.join(PKG_DIR, folder + ".zip")) as pack:      # tools/build_vendor.py pack_k2b: one archive per architecture
+            data = pack.read(name)
         why = binary_refusal(os.path.join(PKG_DIR, m["file"]), data)
         if why:
             raise Refused("triattn_xla: k2b: cubin %s refused: %s; fallback: %s" % (m["file"], why, FALLBACK))

@@ -15,18 +15,29 @@ SERVED = {"calls": 0}
 R, BM, BN = 3, 128, 64           # the kernel's fixed geometry (pair rows per CTA tile, query tile, key tile) -- restated for scratch sizing; checked against the library's own fix_elems at load
 
 
+def _arch() -> str:
+    """The library arch that serves this device: sm_100 on compute capability 10.x (af3-faster's build of the same kernel), else sm_90a."""
+    try:
+        import jax
+        cc = str(jax.devices()[0].compute_capability)
+        return "sm_100" if cc.startswith("10.") else "sm_90a"
+    except Exception:  # noqa: BLE001 - no device: the kit's own library
+        return "sm_90a"
+
+
 def lib_entry(role: str = "fwd") -> Optional[dict]:
     """manifest entry of the CUDA library: role "fwd" (libtriattn_mw_cuda.so, row cuda_sm90a) or "fwd_lse" (libtriattn_mw_cuda_lse.so: the same kernel + a
     per-row log-sum-exp store, the differentiable row's forward on cc 9.0)."""
+    arch = _arch()
     for b in binaries("cuda"):
-        if b.get("role", "fwd") == role:
+        if b.get("role", "fwd") == role and b.get("arch", "sm_90a") == arch:
             return b
     return None
 
 
 def cannot_serve(cc: str, dtype: str, D: int, SQ: int, SK: int, N: int, H: int, B: int, has_mask: bool, bias_dtype=None) -> Optional[str]:
-    if cc != "9.0":
-        return "compute capability %s (the binary is sm_90a: 9.0 only)" % cc
+    if cc not in ("9.0", "10.0"):
+        return "compute capability %s (the binaries are sm_90a and sm_100: 9.0 and 10.0 only)" % cc
     if dtype != "bf16":
         return "dtype %s (bf16 only)" % dtype
     if D != 32:

@@ -14,15 +14,28 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "af3-faster"
-version = "0.2.0"
-description = "Fast-mode wrapper for an existing AlphaFold 3 install: FlashPairformer + Pallas levers + 4090/5090 tiles"
+version = "0.4.0"
+description = "Fast mode for an existing AlphaFold 3 install: FlashPairformer + Pallas levers, exact-math extra levers, per-GPU profiles"
 readme = "README.md"
 requires-python = ">=3.12"
 license = {text = "Apache-2.0"}
 dependencies = []
 
 [project.optional-dependencies]
+# AlphaFold 3 itself with everything it needs, for an environment that has none. Not a plain dependency: it installs into the same
+# `alphafold3` folder as google-deepmind's and would overwrite one that is already there. (`alphafold3` on PyPI is an unrelated package.)
+alphafold3 = [
+  "alphafold3-colabfold==3.1.7",
+  "jax[cuda12]==0.10.2",
+  "dm-haiku==0.0.17",
+  "tokamax==0.0.12",
+  "rdkit==2025.9.4",
+  "absl-py>=2.3.1",
+]
 test = ["pytest"]
+
+[project.urls]
+Repository = "https://github.com/DSDD-UCPH/af3-faster"
 
 [project.scripts]
 af3-faster = "af3_faster.__main__:main"
@@ -35,7 +48,11 @@ where = ["."]
 include = ["af3_faster*"]
 
 [tool.setuptools.package-data]
-"*" = ["*.json", "*.md", "*.txt", "*.NOTICE", "NOTICE*", "LICENSE*", "*.LICENSE"]
+# SHA256SUMS: the vendored kernels refuse a binary that no SHA256SUMS lists, so a wheel without these files runs without them
+"*" = ["*.json", "*.md", "*.txt", "*.NOTICE", "NOTICE*", "LICENSE*", "*.LICENSE", "SHA256SUMS", "VERSION", "py.typed"]
+# the kit's pre-compiled kernels (see tools/build_vendor.py BINARY_TREES)
+"af3_faster._core.kernels.triattn_xla" = ["bin/**/*"]
+"af3_faster._core.kernels.trimul_xla" = ["pkg/v1/*", "pkg/v1/build/*", "pkg/v1/build/sm_90a/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

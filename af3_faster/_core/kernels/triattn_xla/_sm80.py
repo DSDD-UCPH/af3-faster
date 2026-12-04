@@ -21,11 +21,35 @@ HEAD_DIMS = (16, 32, 64)
 FIX_LIST = 3
 # CTA geometry per head dim (== cuda_80/csrc/launch_sm80.cuh Geo / GeoS): rows per CTA R = WR*RW, queries per CTA BM = 32*QG; "big" = large-S, "small" = small-S tiles
 GEOMETRY = {16: {"big": (2, 128), "small": (4, 64)}, 32: {"big": (4, 128), "small": (4, 64)}, 64: {"big": (1, 128), "small": (2, 64)}}
+# The RTX 5090 build (bin/cuda/sm_120, tools/build_triattn_sm120.py) differs for head dim 32 small-S only: 2 rows x 64 queries per CTA, two CTAs per SM in 49.5 KB each
+# (the kit's 4 rows x 64 queries needs 74 KB: one CTA per 102,400-byte SM on that card). Everything else is the kit's.
+# The B200 build (bin/cuda/sm_100, tools/build_triattn_sm100.py) has the same head dim 32 small-S tile with three CTAs per SM (233,472 bytes of shared memory each).
+# The 2x128 builds (bin/cuda/sm_120_2x128 for 12.0, bin/cuda/sm_80_2x128 for 8.6 / 8.9; tools/build_triattn_variant.py) serve EVERY size of head dim 32 with one
+# geometry: 2 rows x 128 queries per CTA in 49.5 KB, two independent CTAs per SM, with the kernel's row sums by arithmetic, the bias streamed as bf16 and (12.0)
+# the ring refill issued inside the second phase. The kit's library stays the one of 8.0, the earlier sm_120 build the one of 12.1 (GB10, built on the card).
+_G2X128 = {**GEOMETRY, 32: {"big": (4, 128), "small": (2, 128)}}
+GEOMETRY_BY_ARCH = {"sm_80": GEOMETRY, "sm_100": {**GEOMETRY, 32: {"big": (4, 128), "small": (2, 64)}}, "sm_120": {**GEOMETRY, 32: {"big": (4, 128), "small": (2, 64)}},
+                    "sm_120_2x128": _G2X128, "sm_80_2x128": _G2X128}
+ARCH_BY_CC = {"12.0": "sm_120_2x128", "8.6": "sm_80_2x128", "8.9": "sm_80_2x128"}
+
+
+def _arch() -> str:
+    """The library arch that serves this device: the 2x128 builds on compute capability 12.0 / 8.6 / 8.9, sm_120 on the other 12.x and sm_100 on 10.x
+    (af3-faster's builds of the same kernel), else sm_80 (the kit's library)."""
+    try:
+        import jax
+        cc = str(jax.devices()[0].compute_capability)
+        if cc in ARCH_BY_CC:
+            return ARCH_BY_CC[cc]
+        return "sm_120" if cc.startswith("12.") else "sm_100" if cc.startswith("10.") else "sm_80"
+    except Exception:  # noqa: BLE001 - no device: the kit's own library
+        return "sm_80"
 
 
 def lib_entry() -> Optional[dict]:
+    arch = _arch()
     for b in binaries("cuda"):
-        if b.get("role") == "sm80_fwd":
+        if b.get("role") == "sm80_fwd" and b.get("arch", "sm_80") == arch:
             return b
     return None
 
@@ -34,13 +58,13 @@ def fix_elems(B: int, N: int, H: int, S: int, D: int) -> int:
     """int32 entries of the fix buffer (== the library's triattn_sm80_xla_fix_elems: FIX_LIST + 3 x the CTA-tile count of the larger geometry)."""
     def tiles(R, BM):
         return (-(-S // BM)) * (-(-N // R)) * B * H
-    g = GEOMETRY[int(D)]
+    g = GEOMETRY_BY_ARCH[_arch()][int(D)]
     return FIX_LIST + 3 * max(tiles(*g["big"]), tiles(*g["small"]))
 
 
 def cannot_serve(cc: str, dtype: str, D: int, SQ: int, SK: int, N: int, H: int, B: int, has_mask: bool, bias_dtype=None) -> Optional[str]:
-    if cc != "8.0":
-        return "compute capability %s (the binary is sm_80 and measured on 8.0 only)" % cc
+    if cc not in ("8.0", "8.6", "8.9", "10.0", "12.0", "12.1"):
+        return "compute capability %s (the binaries are sm_80 / sm_100 / sm_120, measured on 8.0 / 8.6 / 8.9 / 10.0 / 12.0 / 12.1 only)" % cc
     if dtype != "bf16":
         return "dtype %s (bf16 only)" % dtype
     if D not in HEAD_DIMS:
@@ -105,8 +129,8 @@ def load():
     for D in built:
         g = (ctypes.c_int * 10)()
         for small, key in ((0, "big"), (1, "small")):
-            if lib.triattn_sm80_xla_geometry(D, small, g) == 0 and (int(g[0]), int(g[4])) != GEOMETRY[D][key]:
-                _STATE["load_error"] = "geometry table mismatch for D %d %s: library (R %d, BM %d) vs module %s" % (D, key, int(g[0]), int(g[4]), GEOMETRY[D][key])
+            if lib.triattn_sm80_xla_geometry(D, small, g) == 0 and (int(g[0]), int(g[4])) != GEOMETRY_BY_ARCH[_arch()][D][key]:
+                _STATE["load_error"] = "geometry table mismatch for D %d %s: library (R %d, BM %d) vs module %s" % (D, key, int(g[0]), int(g[4]), GEOMETRY_BY_ARCH[_arch()][D][key])
                 raise Refused("triattn_xla: cuda_80: %s; fallback: %s" % (_STATE["load_error"], FALLBACK))
         if int(lib.triattn_sm80_xla_fix_elems(1, 700, 4, 700, D)) != fix_elems(1, 700, 4, 700, D):
             _STATE["load_error"] = "fix_elems mismatch for D %d" % D

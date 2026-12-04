@@ -1,9 +1,11 @@
-"""Regenerate af3_faster/ from native_fast + the pruned opt_core manifest.
+"""Regenerate the vendored part of af3_faster/ from the kit (native_fast + the pruned opt_core manifest).
 
-    python tools/build_vendor.py
+    python tools/build_vendor.py                      # kit checkout two levels up (af3-faster inside the kit's af3_jax/)
+    AF3_FASTER_KIT_REPO=/path/to/uplifting-biomolecular-modeling python tools/build_vendor.py
 
-Idempotent. Overwrites af3_faster/af3_faster/ (the import package) including _core/.
-Does not touch pyproject.toml, tests/, or this tools/ directory.
+Idempotent. Rewrites the wrapper modules and _core/ of the import package from the kit, then re-applies LOCAL_PATCHES (the
+few lines this repository changes in kit files). The modules written here (HANDWRITTEN: the extra levers, GPU profiles,
+doctor, ...) are kept as they are. Does not touch pyproject.toml, tests/, or this tools/ directory.
 """
 from __future__ import annotations
 
@@ -15,11 +17,12 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PKG_ROOT = HERE.parent
-REPO = PKG_ROOT.parents[1]
+REPO = Path(os.environ["AF3_FASTER_KIT_REPO"]).resolve() if os.environ.get("AF3_FASTER_KIT_REPO") else PKG_ROOT.parents[1]
 FAST_SRC = REPO / "af3_jax" / "native_fast" / "af3_fast"
 CORE_SRC = REPO / "common" / "opt_core" / "opt_core"
 CORE_PKG = REPO / "common" / "opt_core"
@@ -32,6 +35,216 @@ OPT_CORE_RE = re.compile(r"(?<![A-Za-z0-9_])opt_core(?![A-Za-z0-9_])")
 AF3_FAST_IDENT_RE = re.compile(r"(?<![A-Za-z0-9_])af3_fast(?![A-Za-z0-9_])")
 
 SKIP_NAMES = {"__pycache__", ".pyc"}
+
+# Package paths that are written in this repository, not generated from the kit: kept across a regeneration.
+HANDWRITTEN = ("card.py", "data_files.py", "runners", "doctor.py", "cli.py", "profiles.py", "gpu_profiles.json", "fullfold.py", "extra", "hook",
+               "_core/kernels/triattn_xla/bin/cuda/sm_100", "_core/kernels/triattn_xla/bin/cuda/sm_120", "_core/kernels/triattn_xla/bin/cuda/sm_120_2x128", "_core/kernels/triattn_xla/bin/cuda/sm_80_2x128",
+               "_core/kernels/triattn_xla/bin/launcher/ffi-0.3/aarch64")
+
+# (file, old, new): lines this repository changes in files copied from the kit. Each ``old`` must occur in the fresh copy.
+LOCAL_PATCHES = (
+    # COND_SHARE re-implements the 3.0.x ``sample`` body: step aside when native sample() gained arguments.
+    ("compat.py",
+     """def native_has_atom_cond() -> bool:""",
+     """def native_sample_has_param(name: str) -> bool:
+    try:
+        from alphafold3.model.network import diffusion_head as DH
+        return native_has_param(DH.sample, name)
+    except Exception:
+        return False
+
+
+def native_has_atom_cond() -> bool:"""),
+    ("install.py",
+     """    if lever == "ATOM_COND_HOIST" and compat.native_has_atom_cond():
+        return NATIVE_SKIP[lever]
+""",
+     """    if lever == "COND_SHARE" and compat.native_sample_has_param("global_config"):
+        # The kit copy re-implements the 3.0.x ``sample`` body; a native sample that gained arguments (3.1.7) has moved on. The lever then
+        # edits the native source itself (extra/cond_share_native.py); a native sample those edits no longer fit stays as it is.
+        from af3_faster.extra import cond_share_native
+        return None if cond_share_native.native_supported()[0] else "native_sample_signature"
+    if lever == "ATOM_COND_HOIST" and compat.native_has_atom_cond():
+        return NATIVE_SKIP[lever]
+"""),
+    # COND_SHARE on 3.1.7: the native sample() source is edited (the same carry / scan-input split), not replaced by the 3.0.x copy.
+    ("levers/cond_share.py",
+     """    _STATE["stock"] = DH.sample
+    DH.sample = _make(DH)
+""",
+     """    from af3_faster import compat
+    _STATE["stock"] = DH.sample
+    if compat.native_sample_has_param("global_config"):        # 3.1.7: the native source is edited, not replaced by a 3.0.x copy
+        from af3_faster.extra import cond_share_native
+        DH.sample = cond_share_native.make(DH, DH.sample, _STATE)
+    else:
+        DH.sample = _make(DH)
+"""),
+    # cuda_80 on compute capability 10.0 and 12.x: af3-faster's own sm_100 / sm_120 builds of the same kernel (bin/cuda/sm_100, bin/cuda/sm_120), chosen by the device's arch; the kit measured the row on 8.0 only.
+    ('_core/kernels/triattn_xla/_sm80.py', 'def lib_entry() -> Optional[dict]:\n    for b in binaries("cuda"):\n        if b.get("role") == "sm80_fwd":\n            return b\n    return None\n', 'def _arch() -> str:\n    """The library arch that serves this device: the 2x128 builds on compute capability 12.0 / 8.6 / 8.9, sm_120 on the other 12.x and sm_100 on 10.x\n    (af3-faster\'s builds of the same kernel), else sm_80 (the kit\'s library)."""\n    try:\n        import jax\n        cc = str(jax.devices()[0].compute_capability)\n        if cc in ARCH_BY_CC:\n            return ARCH_BY_CC[cc]\n        return "sm_120" if cc.startswith("12.") else "sm_100" if cc.startswith("10.") else "sm_80"\n    except Exception:  # noqa: BLE001 - no device: the kit\'s own library\n        return "sm_80"\n\n\ndef lib_entry() -> Optional[dict]:\n    arch = _arch()\n    for b in binaries("cuda"):\n        if b.get("role") == "sm80_fwd" and b.get("arch", "sm_80") == arch:\n            return b\n    return None\n'),
+    ("_core/kernels/triattn_xla/_sm80.py", '    if cc != "8.0":\n        return "compute capability %s (the binary is sm_80 and measured on 8.0 only)" % cc\n', '    if cc not in ("8.0", "8.6", "8.9", "10.0", "12.0", "12.1"):\n        return "compute capability %s (the binaries are sm_80 / sm_100 / sm_120, measured on 8.0 / 8.6 / 8.9 / 10.0 / 12.0 / 12.1 only)" % cc\n'),
+    # cuda_sm90a on compute capability 10.0: af3-faster's own sm_100 build of the same kernel (bin/cuda/sm_100/libtriattn_mw_cuda.so; the kernel uses mma.sync, TMA and
+    # mbarrier but no wgmma, so it compiles for compute_100), chosen by the device's arch; the kit measured the row on 9.0 only. The lse variant has no sm_100 build.
+    ("_core/kernels/triattn_xla/_cuda.py", 'def lib_entry(role: str = "fwd") -> Optional[dict]:\n', 'def _arch() -> str:\n    """The library arch that serves this device: sm_100 on compute capability 10.x (af3-faster\'s build of the same kernel), else sm_90a."""\n    try:\n        import jax\n        cc = str(jax.devices()[0].compute_capability)\n        return "sm_100" if cc.startswith("10.") else "sm_90a"\n    except Exception:  # noqa: BLE001 - no device: the kit\'s own library\n        return "sm_90a"\n\n\ndef lib_entry(role: str = "fwd") -> Optional[dict]:\n'),
+    ("_core/kernels/triattn_xla/_cuda.py", '    for b in binaries("cuda"):\n        if b.get("role", "fwd") == role:\n            return b\n    return None\n', '    arch = _arch()\n    for b in binaries("cuda"):\n        if b.get("role", "fwd") == role and b.get("arch", "sm_90a") == arch:\n            return b\n    return None\n'),
+    ("_core/kernels/triattn_xla/_cuda.py", '    if cc != "9.0":\n        return "compute capability %s (the binary is sm_90a: 9.0 only)" % cc\n', '    if cc not in ("9.0", "10.0"):\n        return "compute capability %s (the binaries are sm_90a and sm_100: 9.0 and 10.0 only)" % cc\n'),
+    # host libraries per machine type: the kit ships x86-64 builds only, af3-faster adds aarch64 builds (NVIDIA GB10).
+    ("_core/kernels/triattn_xla/__init__.py",
+     """def binaries(kind: Optional[str] = None) -> List[dict]:
+    return [b for b in manifest().get("binaries", []) if kind is None or b.get("kind") == kind]
+""",
+     """def machine() -> str:
+    \"\"\"This host's machine type as the manifest names it (x86_64, aarch64).\"\"\"
+    import platform
+    m = platform.machine().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(m, m)
+
+
+def binaries(kind: Optional[str] = None) -> List[dict]:
+    \"\"\"Manifest entries of a kind. Host libraries (launcher, CUDA libraries) only for this machine type: an entry without 'machine' is an
+    x86-64 build (the kit ships no others); af3-faster adds aarch64 builds for the NVIDIA GB10. Cubins are device code and are not filtered.\"\"\"
+    here = machine()
+    return [b for b in manifest().get("binaries", []) if (kind is None or b.get("kind") == kind)
+            and (b.get("kind") not in ("launcher", "cuda") or b.get("machine", "x86_64") == here)]
+"""),
+    # HOIST_LOGITS: keep the block index a run-time value (ptxas miscompiles the kernel XLA builds from constant offsets, see the comment).
+    ("levers/hoist_logits.py",
+     """            flat = jnp.reshape(pre, (nsb * sbs,) + tuple(pre.shape[2:]))
+""",
+     """            flat = jnp.reshape(pre, (nsb * sbs,) + tuple(pre.shape[2:]))
+            # With the layer stacks unrolled (extra/diffusion_unroll.py) the block index is a constant and XLA copies all blocks' logits
+            # out of `flat` in one kernel with constant byte offsets (loop_dynamic_slice_fusion, 24 outputs). ptxas 12.9.86 miscompiles
+            # that kernel at its default optimisation level: run alone on an RTX 5090 with known data, the kernels XLA emitted for 1856,
+            # 1984, 2048 and 2112 tokens read or write outside their buffers or leave outputs unwritten (correct with ptxas -O0 and with
+            # the driver's PTX compiler), and from about 2144 tokens ptxas segfaults on it. In the model: NaN, or silently wrong logits.
+            # A barrier keeps the index a run-time value, so XLA does not build that kernel. AF3_FASTER_HOIST_INDEX_BARRIER=0 removes it.
+            word = (os.environ.get("AF3_FASTER_HOIST_INDEX_BARRIER", "") or "").strip().lower()
+            index_barrier = word not in OFF_WORDS
+            _STATE["index_barrier"] = bool(index_barrier)
+"""),
+    ("levers/hoist_logits.py",
+     """                    lg = jax.lax.dynamic_index_in_dim(flat, i * sbs + j, keepdims=False)
+""",
+     """                    idx = i * sbs + j
+                    if index_barrier:
+                        idx = jax.lax.optimization_barrier(jnp.asarray(idx, jnp.int32))
+                    lg = jax.lax.dynamic_index_in_dim(flat, idx, keepdims=False)
+"""),
+    # the CTA geometry table per library arch (the sm_100 and sm_120 builds change head dim 32 small-S).
+    ('_core/kernels/triattn_xla/_sm80.py', 'GEOMETRY = {16: {"big": (2, 128), "small": (4, 64)}, 32: {"big": (4, 128), "small": (4, 64)}, 64: {"big": (1, 128), "small": (2, 64)}}\n', 'GEOMETRY = {16: {"big": (2, 128), "small": (4, 64)}, 32: {"big": (4, 128), "small": (4, 64)}, 64: {"big": (1, 128), "small": (2, 64)}}\n# The RTX 5090 build (bin/cuda/sm_120, tools/build_triattn_sm120.py) differs for head dim 32 small-S only: 2 rows x 64 queries per CTA, two CTAs per SM in 49.5 KB each\n# (the kit\'s 4 rows x 64 queries needs 74 KB: one CTA per 102,400-byte SM on that card). Everything else is the kit\'s.\n# The B200 build (bin/cuda/sm_100, tools/build_triattn_sm100.py) has the same head dim 32 small-S tile with three CTAs per SM (233,472 bytes of shared memory each).\n# The 2x128 builds (bin/cuda/sm_120_2x128 for 12.0, bin/cuda/sm_80_2x128 for 8.6 / 8.9; tools/build_triattn_variant.py) serve EVERY size of head dim 32 with one\n# geometry: 2 rows x 128 queries per CTA in 49.5 KB, two independent CTAs per SM, with the kernel\'s row sums by arithmetic, the bias streamed as bf16 and (12.0)\n# the ring refill issued inside the second phase. The kit\'s library stays the one of 8.0, the earlier sm_120 build the one of 12.1 (GB10, built on the card).\n_G2X128 = {**GEOMETRY, 32: {"big": (4, 128), "small": (2, 128)}}\nGEOMETRY_BY_ARCH = {"sm_80": GEOMETRY, "sm_100": {**GEOMETRY, 32: {"big": (4, 128), "small": (2, 64)}}, "sm_120": {**GEOMETRY, 32: {"big": (4, 128), "small": (2, 64)}},\n                    "sm_120_2x128": _G2X128, "sm_80_2x128": _G2X128}\nARCH_BY_CC = {"12.0": "sm_120_2x128", "8.6": "sm_80_2x128", "8.9": "sm_80_2x128"}\n'),
+    ("_core/kernels/triattn_xla/_sm80.py", '    g = GEOMETRY[int(D)]\n    return FIX_LIST + 3 * max(tiles(*g["big"]), tiles(*g["small"]))\n', '    g = GEOMETRY_BY_ARCH[_arch()][int(D)]\n    return FIX_LIST + 3 * max(tiles(*g["big"]), tiles(*g["small"]))\n'),
+    ("_core/kernels/triattn_xla/_sm80.py", '            if lib.triattn_sm80_xla_geometry(D, small, g) == 0 and (int(g[0]), int(g[4])) != GEOMETRY[D][key]:\n                _STATE["load_error"] = "geometry table mismatch for D %d %s: library (R %d, BM %d) vs module %s" % (D, key, int(g[0]), int(g[4]), GEOMETRY[D][key])\n', '            if lib.triattn_sm80_xla_geometry(D, small, g) == 0 and (int(g[0]), int(g[4])) != GEOMETRY_BY_ARCH[_arch()][D][key]:\n                _STATE["load_error"] = "geometry table mismatch for D %d %s: library (R %d, BM %d) vs module %s" % (D, key, int(g[0]), int(g[4]), GEOMETRY_BY_ARCH[_arch()][D][key])\n'),
+    # HOIST_LOGITS: nothing to lift on trees that build the per-block pair LayerNorm inside the block (sokrypton 3.1.7).
+    ("levers/hoist_logits.py",
+     """    from alphafold3.model.network import diffusion_transformer as DT
+
+    orig = not compat.native_has_conditioning_only()
+""",
+     """    from alphafold3.model.network import diffusion_transformer as DT
+
+    missing = [n for n in ("_normalized", "_pair_logits_from_normalized", "_stack") if not hasattr(DT, n)]
+    if missing:
+        # e.g. sokrypton/alphafold3 3.1.7 builds the per-block pair LayerNorm inside the block: nothing to lift.
+        _STATE["skipped"] = "diffusion_transformer lacks " + ",".join(missing)
+        print(f"{PREFIX} HOIST_LOGITS skipped: {_STATE['skipped']}", flush=True)
+        return False
+
+    orig = not compat.native_has_conditioning_only()
+"""),
+    # GPU profile (tile rows) before, extra levers after, the kit levers.
+    ("install.py",
+     """def install_fast() -> None:""",
+     """def _apply_gpu_profile() -> None:
+    \"\"\"Kernel tile rows a GPU profile lends to a card without a table of its own, and the driver-memory guard of the compiled
+    triangle multiplication (both before any pair kernel is installed).\"\"\"
+    from af3_faster import profiles
+    word = profiles.apply_tiles(profiles.resolve())
+    if word not in ("default", "kit"):
+        print(f"{PREFIX} PROFILE tiles={word}", flush=True)
+    guard = profiles.guard_trimul_xla(profiles.resolve())
+    if guard:
+        why = "host_cpu" if "machine=" in guard else "driver_memory (a smaller XLA_CLIENT_MEM_FRACTION keeps the compiled kernel)"
+        print(f"{PREFIX} PROFILE trimul_xla={guard.replace(' ', ' trimul_xla_')} reason={why}", flush=True)
+
+
+def _install_extra() -> None:
+    \"\"\"The extra levers (af3_faster.extra): after the kit levers, before the model is first traced.\"\"\"
+    from af3_faster import extra
+    extra.install()
+
+
+def install_fast() -> None:"""),
+    ("install.py",
+     """    atexit.register(lambda: R.print_report(_TREE, _HOIST, _SKIPS))
+    _install_cache_key()
+""",
+     """    atexit.register(lambda: R.print_report(_TREE, _HOIST, _SKIPS))
+    _apply_gpu_profile()
+    _install_cache_key()
+"""),
+    ("install.py",
+     """    _install_tree(late=True)
+    _count_hoist()
+    R.refuse_held()
+""",
+     """    _install_tree(late=True)
+    _count_hoist()
+    R.refuse_held()
+    _install_extra()
+"""),
+    # CLI: the ``profiles`` subcommand and the extra-lever flags (af3_faster.cli).
+    ("__main__.py",
+     """    _reexec_if_needed()
+    mode, rest = _split_mode(argv)
+    rest = _consume_fast_flags(rest)
+""",
+     """    if argv and argv[0] == "profiles":
+        _reexec_if_needed()
+        from af3_faster.cli import profiles_main
+        profiles_main(argv[1:])
+        return
+    _reexec_if_needed()
+    mode, rest = _split_mode(argv)
+    rest = _consume_fast_flags(rest)
+    from af3_faster import cli
+    rest = cli.consume(rest)
+"""),
+    ("__main__.py",
+     """``--model openfold3|openbind0`` needs alphafold3-colabfold; google-deepmind orig is AF3 only.
+\"\"\"""",
+     """``--model openfold3|openbind0`` needs alphafold3-colabfold; google-deepmind orig is AF3 only.
+
+Extra levers (af3_faster.extra; one set for every GPU, ``af3-faster profiles`` prints it):
+``--extra=none|all|<names>`` (``--no-extra``), ``--gpu-profile=<compute capability>``, ``--unroll=<plan>``.
+\"\"\""""),
+    # plain pip install: card detection before JAX, --help without AlphaFold 3, the bundled run_alphafold.py
+    ('__main__.py',
+     'from af3_faster import compat\n',
+     'from af3_faster import card as cards\nfrom af3_faster import compat\n'),
+    ('__main__.py',
+     '    os.environ.setdefault("XLA_FLAGS", XLA_DEFAULT)\n    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "true")\n    os.environ.setdefault("XLA_CLIENT_MEM_FRACTION", "0.90")\n',
+     '    cards.apply_env(cards.detect(cards.index_from(sys.argv)), XLA_DEFAULT)\n    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "true")\n'),
+    ('__main__.py',
+     '    if argv and argv[0] == "doctor":',
+     '    if not argv or argv[0] in ("-h", "--help", "help"):\n        print(__doc__.strip() + "\\n\\n    af3-faster doctor      is this machine ready, and what is missing\\n"\n              "    af3-faster --helpfull  every flag of AlphaFold 3 itself")\n        return\n    if argv[0] == "doctor":'),
+    ('__main__.py',
+     '    if mode == "fast" or (\n',
+     '    from af3_faster import data_files\n    data_files.ensure()\n    gpu = cards.detect(cards.index_from(rest))\n    if gpu and gpu.cc < cards.NATIVE_BELOW:\n        if mode == "fast":\n            print(f"{PREFIX} compute capability {gpu.cc}: no bf16 tensor cores, AlphaFold 3 runs without the fast kernels", flush=True)\n        mode = "off"\n        if not any(t.startswith("--flash_attention_implementation") for t in rest):\n            rest = ["--flash_attention_implementation=xla", *rest]\n    if mode == "fast" or (\n'),
+    ('compat.py',
+     '        here = parent\n    raise FileNotFoundError(',
+     '        here = parent\n    from af3_faster import profiles, runners\n    build = profiles.alphafold3_build()\n    bundled = runners.path(build)\n    if bundled and os.path.isfile(bundled):\n        return bundled\n    raise FileNotFoundError('),
+    ('compat.py',
+     'cannot find run_alphafold.py next to alphafold3; set',
+     "cannot find run_alphafold.py for {build or 'alphafold3'}; set"),
+    ('__main__.py',
+     '    if not compat.of3_supported():\n        rest = compat.drop_model_flag(rest)\n',
+     '    if not compat.of3_supported():\n        rest = compat.drop_model_flag(rest)\n    else:\n        data_files.accept_unpacked_weights()\n        rest = [*data_files.cache_flag(rest), *rest]\n    data_files.preinit_tokamax()\n'),
+    # one archive per architecture instead of 160 files (pack_k2b)
+    ('_core/kernels/triattn_xla/_k2b.py',
+     '        with open(os.path.join(PKG_DIR, m["file"]), "rb") as fh:\n            data = fh.read()\n        why = binary_refusal(',
+     '        folder, name = os.path.split(m["file"])\n        with zipfile.ZipFile(os.path.join(PKG_DIR, folder + ".zip")) as pack:      # tools/build_vendor.py pack_k2b: one archive per architecture\n            data = pack.read(name)\n        why = binary_refusal('),
+    ('_core/kernels/triattn_xla/_k2b.py', 'import os\n', 'import os\nimport zipfile\n'),
+)
 
 EXTRA_LICENSES = (
     (CORE_PKG / "LICENSE", DST_CORE / "LICENSE"),
@@ -93,7 +306,70 @@ def copy_wrapper() -> None:
         copy_file(src, DST_PKG / rel, rewrite_wrapper)
 
 
+# Pre-compiled kernels of the kit (Apache-2.0, built by the kit from its own sources with nvcc / Triton; see kernels/triattn_xla/NOTICE): the XLA-FFI
+# packages ``triattn_xla`` (CUDA triangle attention for cc 9.0 and 8.0, Triton cubins for sm_80 / sm_90, the launcher) and ``trimul_xla`` (the CUDA
+# triangle-multiplication cubins for cc 9.0). Without them the lever rows that use them refuse by name and the portable Pallas rows serve instead (about 1.2x
+# slower per seed on an H100). Copied byte for byte; every file is listed with its sha256 in the package's own manifest / SHA256SUMS.
+BINARY_TREES = ("kernels/triattn_xla/bin", "kernels/trimul_xla/pkg/v1/build")
+BINARY_FILES = ("kernels/trimul_xla/pkg/v1/CELLS.json", "kernels/trimul_xla/pkg/v1/VERSION", "kernels/trimul_xla/pkg/v1/SHA256SUMS",
+                "kernels/trimul_xla/pkg/v1/README.md")
+
+
+# af3-faster's own builds of the kit's kernels (from the kit's sources, the 2x128 builds with tools/triattn_patches; kept in this repository, never copied from the kit). The kit's manifest.json
+# and SHA256SUMS of the package do not list them, so register_own_binaries() adds them after every copy of those two files.
+OWN_BINARIES = ("kernels/triattn_xla/bin/cuda/sm_100/libtriattn_sm80_xla.so",
+                "kernels/triattn_xla/bin/cuda/sm_100/libtriattn_mw_cuda.so",
+                "kernels/triattn_xla/bin/cuda/sm_120/libtriattn_sm80_xla.so",
+                "kernels/triattn_xla/bin/cuda/sm_120/aarch64/libtriattn_sm80_xla.so",
+                "kernels/triattn_xla/bin/cuda/sm_120_2x128/libtriattn_sm80_xla.so",
+                "kernels/triattn_xla/bin/cuda/sm_80_2x128/libtriattn_sm80_xla.so",
+                "kernels/triattn_xla/bin/launcher/ffi-0.3/aarch64/libtriattn_xla_launch.so")
+
+
+def register_own_binaries() -> None:
+    for rel in OWN_BINARIES:
+        so = DST_CORE / rel
+        if not so.is_file():
+            die(f"own binary missing: {so}")
+        pkg = DST_CORE / rel.split("/bin/")[0]
+        brel = "bin/" + rel.split("/bin/")[1]
+        sha = sha256_file(so)
+        meta = json.loads(so.with_suffix(".json").read_text(encoding="utf-8"))
+        meta.update({"file": brel, "sha256": sha, "bytes": so.stat().st_size})
+        man = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+        man["binaries"] = [b for b in man["binaries"] if b.get("file") != brel] + [meta]
+        (pkg / "manifest.json").write_text(json.dumps(man, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        lines = [l for l in (pkg / "SHA256SUMS").read_text(encoding="utf-8").splitlines() if not l.endswith(brel)]
+        (pkg / "SHA256SUMS").write_text("\n".join(lines + [f"{sha}  {brel}"]) + "\n", encoding="utf-8")
+
+
+K2B = "kernels/triattn_xla/bin/k2b"
+
+
+def pack_k2b() -> None:
+    """The kit's 80 small Triton kernels as one archive per architecture. Their digests stay in SHA256SUMS, one per kernel, and are checked
+    at load; the .json next to each repeats its manifest.json entry and is left out. Same input, same bytes (fixed dates and order)."""
+    import zipfile
+    for folder in sorted(p for p in (DST_CORE / K2B).iterdir() if p.is_dir()):
+        with zipfile.ZipFile(folder.with_suffix(".zip"), "w", zipfile.ZIP_DEFLATED, compresslevel=9) as pack:
+            for f in sorted(folder.glob("*.cubin")):
+                pack.writestr(zipfile.ZipInfo(f.name), f.read_bytes(), zipfile.ZIP_DEFLATED, 9)
+        shutil.rmtree(folder)
+
+
+def own_files() -> list[str]:
+    return list(OWN_BINARIES) + [r.replace(".so", ".json") for r in OWN_BINARIES]
+
+
+def binary_files() -> list[str]:
+    out = list(BINARY_FILES)
+    for tree in BINARY_TREES:
+        out += sorted(str(p.relative_to(CORE_SRC)) for p in (CORE_SRC / tree).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return out
+
+
 def copy_core(files: list[str]) -> None:
+    files = list(files) + binary_files()
     missing = [r for r in files if not (CORE_SRC / r).is_file()]
     if missing:
         die("manifest paths missing in opt_core:\n  " + "\n  ".join(missing[:20]))
@@ -135,7 +411,7 @@ def git_info() -> dict:
 
 def write_vendored(files: list[str]) -> None:
     info = git_info()
-    digest = {rel: sha256_file(DST_CORE / rel) for rel in files if (DST_CORE / rel).is_file()}
+    digest = {rel: sha256_file(DST_CORE / rel) for rel in list(files) + binary_files() + own_files() + [f"{K2B}/{a}.zip" for a in ("sm_80", "sm_90")] if (DST_CORE / rel).is_file()}
     doc = {
         "upstream_package": "opt_core",
         "upstream_version": info["upstream_version"],
@@ -447,7 +723,7 @@ def drop_model_flag(argv: list[str]) -> list[str]:
 
     init_py = DST_PKG / "__init__.py"
     itext = init_py.read_text(encoding="utf-8")
-    itext = itext.replace('__version__ = "0.1.0"', '__version__ = "0.2.0"')
+    itext = itext.replace('__version__ = "0.1.0"', '__version__ = "0.3.0"')
     init_py.write_text(itext, encoding="utf-8")
 
     sbf = DST_PKG / "levers" / "sampler_bf16.py"
@@ -517,7 +793,40 @@ def drop_model_flag(argv: list[str]) -> list[str]:
     )
     atom.write_text(at, encoding="utf-8")
 
-    shutil.copy2(HERE / "overlay" / "doctor.py", DST_PKG / "doctor.py")
+
+def apply_local_patches() -> None:
+    """LOCAL_PATCHES on the freshly copied kit files; a patch whose anchor is gone stops the build by name."""
+    for rel, old, new in LOCAL_PATCHES:
+        path = DST_PKG / rel
+        text = path.read_text(encoding="utf-8")
+        if old not in text:
+            die(f"local patch anchor not found in {rel}: {old.strip().splitlines()[0]!r}")
+        path.write_text(text.replace(old, new, 1), encoding="utf-8")
+
+
+def stash_handwritten(tmp: Path) -> None:
+    for rel in HANDWRITTEN:
+        src = DST_PKG / rel
+        if not src.exists():
+            die(f"handwritten path missing: {src}")
+        (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+        if src.is_dir():
+            shutil.copytree(src, tmp / rel, ignore=shutil.ignore_patterns("__pycache__"))
+        else:
+            shutil.copy2(src, tmp / rel)
+
+
+def restore_handwritten(tmp: Path) -> None:
+    for rel in HANDWRITTEN:
+        src, dst = tmp / rel, DST_PKG / rel
+        if dst.is_dir():
+            shutil.rmtree(dst)
+        elif dst.exists():
+            dst.unlink()
+        if src.is_dir():
+            shutil.copytree(src, dst)
+        else:
+            shutil.copy2(src, dst)
 
 
 def leftover_opt_core(root: Path) -> list[str]:
@@ -569,12 +878,28 @@ def unresolved_lazy_imports(root: Path) -> list[str]:
 
 def main() -> int:
     files = load_manifest()
-    if DST_PKG.exists():
-        shutil.rmtree(DST_PKG)
-    DST_PKG.mkdir(parents=True)
-    copy_wrapper()
-    copy_core(files)
-    apply_wrapper_extras()
+    if not FAST_SRC.is_dir():
+        die(f"missing {FAST_SRC} (set AF3_FASTER_KIT_REPO to the kit checkout)")
+    with tempfile.TemporaryDirectory() as tmp:
+        stash_handwritten(Path(tmp) / "handwritten")
+        backup = Path(tmp) / "package"
+        shutil.copytree(DST_PKG, backup, ignore=shutil.ignore_patterns("__pycache__"))
+        try:
+            shutil.rmtree(DST_PKG)
+            DST_PKG.mkdir(parents=True)
+            copy_wrapper()
+            copy_core(files)
+            apply_wrapper_extras()
+            apply_local_patches()
+            restore_handwritten(Path(tmp) / "handwritten")
+            register_own_binaries()          # after the restore: the binaries are kept in this repository (HANDWRITTEN), then listed in the kit's manifest / sums
+            pack_k2b()
+        except BaseException:
+            # A step that stops (e.g. a kit that moved on from a LOCAL_PATCHES anchor) must not leave half a package behind.
+            shutil.rmtree(DST_PKG, ignore_errors=True)
+            shutil.copytree(backup, DST_PKG)
+            print("build_vendor: package restored to its state before this run", file=sys.stderr)
+            raise
     write_vendored(files)
     hits = leftover_opt_core(DST_PKG)
     if hits:

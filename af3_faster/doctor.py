@@ -33,6 +33,8 @@ def _pkg_ver(name: str) -> str:
 
 def main(_argv: list[str] | None = None) -> None:
     _emit("DOCTOR", {"af3_faster": __version__, "pid": os.getpid()})
+    from af3_faster import data_files
+    data_files.ensure()
     ok, where = compat.native_stack_ok()
     try:
         import alphafold3
@@ -81,7 +83,9 @@ def main(_argv: list[str] | None = None) -> None:
                 "n_devices": len(devs),
             },
         )
+        from af3_faster import profiles
         from af3_faster._core.kernels import fpf_pallas_serve as S
+        profiles.apply_tiles(profiles.resolve())      # as install_fast does: the profile's rows for a capability without a kit table
         tiles = S.tiles_label(cc)
         probe = S.probe(require_gpu=True)
     except Exception as e:
@@ -111,14 +115,46 @@ def main(_argv: list[str] | None = None) -> None:
         f"DIFFUSION_HOIST:{'skip:' + why_dh if why_dh else FAST_ENV.get('AF3_DIFFUSION_HOIST') or 'on'}"
     )
     _emit("DOCTOR", {"mode": "fast", "fpf": os.environ.get("AF3_FLASHPAIRFORMER", "both"), "levers": ",".join(levers)})
-    if not ok:
-        flavor = compat.native_flavor()
-        if flavor == compat.FLAVOR_ORIG:
-            hint = "pip install -e the google-deepmind/alphafold3 checkout (and build its cpp extension)"
-        else:
-            hint = "pip install alphafold3-colabfold >= 3.1.7 into this environment"
-        print(f"{PREFIX} DOCTOR native stack is not ready; {hint}", flush=True)
+    try:
+        from af3_faster import extra
+        prof, wanted, skipped = extra.plan()
+        _emit("DOCTOR", {"gpu_profile": prof.id, "build": prof.build or "none",
+                         "extra": ",".join(wanted) or "none", "extra_skipped": ",".join(skipped) or "none",
+                         "settings": ",".join(f"{k}={v}" for k, v in sorted(prof.settings.items())) or "none",
+                         "tiles": "own" if prof.tiles else prof.tiles_from or "kit"})
+    except Exception as e:
+        _emit("DOCTOR", {"gpu_profile": f"error:{type(e).__name__}:{str(e)[:160].replace(' ', '_')}"})
+    problems, notes = verdict(ok, str(where), str(script), cc, probe)
+    for n in notes:
+        print(f"{PREFIX} NOTE {n}", flush=True)
+    for p in problems:
+        print(f"{PREFIX} FIX {p}", flush=True)
+    print(f"{PREFIX} {'NOT READY' if problems else 'READY'}", flush=True)
+    if problems:
         sys.exit(3)
+
+
+def verdict(ok: bool, where: str, script: str, cc: str, probe: dict) -> tuple:
+    """What keeps this machine from running (each with its fix), and what it runs without."""
+    from af3_faster import profiles
+    problems, notes = [], []
+    if not ok:
+        problems.append(f"AlphaFold 3 does not import ({where}): pip install 'af3-faster[alphafold3]', or install google-deepmind/alphafold3")
+    elif script.startswith("missing"):
+        problems.append("no run_alphafold.py for this AlphaFold 3 release: set AF3_RUN_ALPHAFOLD to the script")
+    try:
+        number = float(cc)
+    except ValueError:
+        number = 0.0
+        problems.append("JAX sees no NVIDIA GPU: check nvidia-smi, and that JAX is the CUDA build (pip install 'jax[cuda12]==0.10.2')")
+    if 0 < number < 8.0:
+        notes.append(f"compute capability {cc}: AlphaFold 3 runs, without the fast kernels")
+    elif number and not probe.get("ok"):
+        problems.append(f"the GPU kernels do not compile here: {probe.get('kind')} {probe.get('detail')}")
+    build = profiles.alphafold3_build()
+    if ok and not profiles.validated_levers(build):
+        notes.append(f"{build or 'this AlphaFold 3'} is not a validated release: the kit's levers only, none of the extra ones")
+    return problems, notes
 
 
 if __name__ == "__main__":

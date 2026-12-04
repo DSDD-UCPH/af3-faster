@@ -139,6 +139,15 @@ def _make_transformer(DT):
             nsb = self.config.num_blocks // self.config.super_block_size
             sbs = self.config.super_block_size
             flat = jnp.reshape(pre, (nsb * sbs,) + tuple(pre.shape[2:]))
+            # With the layer stacks unrolled (extra/diffusion_unroll.py) the block index is a constant and XLA copies all blocks' logits
+            # out of `flat` in one kernel with constant byte offsets (loop_dynamic_slice_fusion, 24 outputs). ptxas 12.9.86 miscompiles
+            # that kernel at its default optimisation level: run alone on an RTX 5090 with known data, the kernels XLA emitted for 1856,
+            # 1984, 2048 and 2112 tokens read or write outside their buffers or leave outputs unwritten (correct with ptxas -O0 and with
+            # the driver's PTX compiler), and from about 2144 tokens ptxas segfaults on it. In the model: NaN, or silently wrong logits.
+            # A barrier keeps the index a run-time value, so XLA does not build that kernel. AF3_FASTER_HOIST_INDEX_BARRIER=0 removes it.
+            word = (os.environ.get("AF3_FASTER_HOIST_INDEX_BARRIER", "") or "").strip().lower()
+            index_barrier = word not in OFF_WORDS
+            _STATE["index_barrier"] = bool(index_barrier)
             chai = self.global_config.model == "chai1"
             kq_norm = self.global_config.model == "rosettafold3"
             parallel = self.global_config.model in ("rosettafold3", "chai1")
@@ -148,7 +157,10 @@ def _make_transformer(DT):
 
             def super_block(act, i):
                 def block(act, j):
-                    lg = jax.lax.dynamic_index_in_dim(flat, i * sbs + j, keepdims=False)
+                    idx = i * sbs + j
+                    if index_barrier:
+                        idx = jax.lax.optimization_barrier(jnp.asarray(idx, jnp.int32))
+                    lg = jax.lax.dynamic_index_in_dim(flat, idx, keepdims=False)
                     if extra_pair_bias is not None:
                         lg = lg + extra_pair_bias[None].astype(lg.dtype)
                     attn = DT.self_attention(
@@ -483,6 +495,13 @@ def install() -> bool:
     from alphafold3.model import model as af3_model
     from alphafold3.model.network import diffusion_head as DH
     from alphafold3.model.network import diffusion_transformer as DT
+
+    missing = [n for n in ("_normalized", "_pair_logits_from_normalized", "_stack") if not hasattr(DT, n)]
+    if missing:
+        # e.g. sokrypton/alphafold3 3.1.7 builds the per-block pair LayerNorm inside the block: nothing to lift.
+        _STATE["skipped"] = "diffusion_transformer lacks " + ",".join(missing)
+        print(f"{PREFIX} HOIST_LOGITS skipped: {_STATE['skipped']}", flush=True)
+        return False
 
     orig = not compat.native_has_conditioning_only()
     _STATE["orig"] = orig

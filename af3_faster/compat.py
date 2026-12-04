@@ -93,6 +93,14 @@ def native_has_conditioning_only() -> bool:
         return False
 
 
+def native_sample_has_param(name: str) -> bool:
+    try:
+        from alphafold3.model.network import diffusion_head as DH
+        return native_has_param(DH.sample, name)
+    except Exception:
+        return False
+
+
 def native_has_atom_cond() -> bool:
     try:
         from alphafold3.model.network import atom_cross_attention as ACA
@@ -254,8 +262,13 @@ def find_run_alphafold(environ=os.environ) -> str:
         if parent == here:
             break
         here = parent
+    from af3_faster import profiles, runners
+    build = profiles.alphafold3_build()
+    bundled = runners.path(build)
+    if bundled and os.path.isfile(bundled):
+        return bundled
     raise FileNotFoundError(
-        f"{PREFIX} cannot find run_alphafold.py next to alphafold3; set {ENV_RUN} to the native script (or {ENV_REPO} to the checkout)"
+        f"{PREFIX} cannot find run_alphafold.py for {build or 'alphafold3'}; set {ENV_RUN} to the native script (or {ENV_REPO} to the checkout)"
     )
 
 

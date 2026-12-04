@@ -96,8 +96,19 @@ def manifest() -> dict:
     return _MANIFEST
 
 
+def machine() -> str:
+    """This host's machine type as the manifest names it (x86_64, aarch64)."""
+    import platform
+    m = platform.machine().lower()
+    return {"amd64": "x86_64", "arm64": "aarch64"}.get(m, m)
+
+
 def binaries(kind: Optional[str] = None) -> List[dict]:
-    return [b for b in manifest().get("binaries", []) if kind is None or b.get("kind") == kind]
+    """Manifest entries of a kind. Host libraries (launcher, CUDA libraries) only for this machine type: an entry without 'machine' is an
+    x86-64 build (the kit ships no others); af3-faster adds aarch64 builds for the NVIDIA GB10. Cubins are device code and are not filtered."""
+    here = machine()
+    return [b for b in manifest().get("binaries", []) if (kind is None or b.get("kind") == kind)
+            and (b.get("kind") not in ("launcher", "cuda") or b.get("machine", "x86_64") == here)]
 
 
 def levers_off() -> List[str]:

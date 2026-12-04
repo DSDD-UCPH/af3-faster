@@ -94,6 +94,11 @@ def _load_lever(name: str):
 def _skip_reason(lever: str) -> str | None:
     if lever == "COND_SHARE" and compat.native_has_cond_share():
         return NATIVE_SKIP[lever]
+    if lever == "COND_SHARE" and compat.native_sample_has_param("global_config"):
+        # The kit copy re-implements the 3.0.x ``sample`` body; a native sample that gained arguments (3.1.7) has moved on. The lever then
+        # edits the native source itself (extra/cond_share_native.py); a native sample those edits no longer fit stays as it is.
+        from af3_faster.extra import cond_share_native
+        return None if cond_share_native.native_supported()[0] else "native_sample_signature"
     if lever == "ATOM_COND_HOIST" and compat.native_has_atom_cond():
         return NATIVE_SKIP[lever]
     if lever == "DIFFUSION_HOIST" and compat.native_has_conditioning_only():
@@ -152,9 +157,29 @@ def _install_templates() -> None:
         print(f"{PREFIX} TEMPLATES guard=installed site=alphafold3.model.features.Templates.compute_features", flush=True)
 
 
+def _apply_gpu_profile() -> None:
+    """Kernel tile rows a GPU profile lends to a card without a table of its own, and the driver-memory guard of the compiled
+    triangle multiplication (both before any pair kernel is installed)."""
+    from af3_faster import profiles
+    word = profiles.apply_tiles(profiles.resolve())
+    if word not in ("default", "kit"):
+        print(f"{PREFIX} PROFILE tiles={word}", flush=True)
+    guard = profiles.guard_trimul_xla(profiles.resolve())
+    if guard:
+        why = "host_cpu" if "machine=" in guard else "driver_memory (a smaller XLA_CLIENT_MEM_FRACTION keeps the compiled kernel)"
+        print(f"{PREFIX} PROFILE trimul_xla={guard.replace(' ', ' trimul_xla_')} reason={why}", flush=True)
+
+
+def _install_extra() -> None:
+    """The extra levers (af3_faster.extra): after the kit levers, before the model is first traced."""
+    from af3_faster import extra
+    extra.install()
+
+
 def install_fast() -> None:
     """Cache key, templates, tree levers, FlashPairformer. Registers the SERVED line at exit."""
     atexit.register(lambda: R.print_report(_TREE, _HOIST, _SKIPS))
+    _apply_gpu_profile()
     _install_cache_key()
     _install_templates()
     _install_tree(late=False)
@@ -175,6 +200,7 @@ def install_fast() -> None:
     _install_tree(late=True)
     _count_hoist()
     R.refuse_held()
+    _install_extra()
 
 
 def _count_hoist() -> None:

@@ -1,2 +1,8 @@
-recursive-include af3_faster *.json *.md *.txt *.NOTICE NOTICE* LICENSE* *.LICENSE
-global-exclude __pycache__ *.py[cod] *.so *.cubin
+recursive-include af3_faster *.json *.md *.txt *.NOTICE NOTICE* LICENSE* *.LICENSE SHA256SUMS VERSION py.typed
+# the kit's pre-compiled kernels (tools/build_vendor.py BINARY_TREES)
+recursive-include af3_faster/_core/kernels/triattn_xla/bin *
+recursive-include af3_faster/_core/kernels/trimul_xla/pkg *
+recursive-include tests *.py
+recursive-include tools *.py *.txt
+recursive-include docs *.md
+global-exclude __pycache__ *.py[cod]

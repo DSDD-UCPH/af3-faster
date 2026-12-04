@@ -10,6 +10,9 @@ google-deepmind orig) pair/atom conditioning hoist are on in fast. Disable with
 ``AF3_DIFFUSION_HOIST=0``, or
 ``MODEL_OPT_LEVERS_OFF=SAMPLER_BF16,HOIST_LOGITS,DIFFUSION_HOIST``.
 ``--model openfold3|openbind0`` needs alphafold3-colabfold; google-deepmind orig is AF3 only.
+
+Extra levers (af3_faster.extra; one set for every GPU, ``af3-faster profiles`` prints it):
+``--extra=none|all|<names>`` (``--no-extra``), ``--gpu-profile=<compute capability>``, ``--unroll=<plan>``.
 """
 from __future__ import annotations
 
@@ -17,6 +20,7 @@ import os
 import sys
 
 from af3_faster import EXIT_NOT_ACTIVE, FAST_MODELS, OF3_MODELS, PREFIX
+from af3_faster import card as cards
 from af3_faster import compat
 from af3_faster import host
 from af3_faster import install as inst
@@ -84,9 +88,8 @@ def _split_mode(argv: list[str]) -> tuple[str, list[str]]:
 
 
 def _ensure_env() -> None:
-    os.environ.setdefault("XLA_FLAGS", XLA_DEFAULT)
+    cards.apply_env(cards.detect(cards.index_from(sys.argv)), XLA_DEFAULT)
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "true")
-    os.environ.setdefault("XLA_CLIENT_MEM_FRACTION", "0.90")
     os.environ.setdefault("PYTHONHASHSEED", "0")
     os.environ.setdefault("PYTHONUNBUFFERED", "1")
 
@@ -133,16 +136,36 @@ def _gate_weights(argv: list[str], model: str) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv and argv[0] == "doctor":
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip() + "\n\n    af3-faster doctor      is this machine ready, and what is missing\n"
+              "    af3-faster --helpfull  every flag of AlphaFold 3 itself")
+        return
+    if argv[0] == "doctor":
         _reexec_if_needed()
         from af3_faster.doctor import main as doctor_main
         doctor_main(argv[1:])
         return
+    if argv and argv[0] == "profiles":
+        _reexec_if_needed()
+        from af3_faster.cli import profiles_main
+        profiles_main(argv[1:])
+        return
     _reexec_if_needed()
     mode, rest = _split_mode(argv)
     rest = _consume_fast_flags(rest)
+    from af3_faster import cli
+    rest = cli.consume(rest)
     if mode not in ("off", "fast"):
         sys.exit(f"{PREFIX} --mode must be off|fast, got {mode!r}")
+    from af3_faster import data_files
+    data_files.ensure()
+    gpu = cards.detect(cards.index_from(rest))
+    if gpu and gpu.cc < cards.NATIVE_BELOW:
+        if mode == "fast":
+            print(f"{PREFIX} compute capability {gpu.cc}: no bf16 tensor cores, AlphaFold 3 runs without the fast kernels", flush=True)
+        mode = "off"
+        if not any(t.startswith("--flash_attention_implementation") for t in rest):
+            rest = ["--flash_attention_implementation=xla", *rest]
     if mode == "fast" or (
         compat.parse_model_flag(rest) in OF3_MODELS and not compat.of3_supported()
     ):
@@ -167,6 +190,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(EXIT_NOT_ACTIVE)
     if not compat.of3_supported():
         rest = compat.drop_model_flag(rest)
+    else:
+        data_files.accept_unpacked_weights()
+        rest = [*data_files.cache_flag(rest), *rest]
+    data_files.preinit_tokamax()
     if mode == "off":
         print(f"{PREFIX} MODE off script={script}", flush=True)
         sys.argv = [script, *rest]

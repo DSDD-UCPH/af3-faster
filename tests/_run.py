@@ -29,6 +29,11 @@ class _Raises:
 class _Monkey:
     def __init__(self):
         self._env = []
+        self._attrs = []
+
+    def setattr(self, obj, name, value):
+        self._attrs.append((obj, name, getattr(obj, name)))
+        setattr(obj, name, value)
 
     def setenv(self, k, v):
         self._env.append((k, os.environ.get(k), k in os.environ))
@@ -42,6 +47,8 @@ class _Monkey:
             raise KeyError(k)
 
     def undo(self):
+        for obj, name, old in reversed(self._attrs):
+            setattr(obj, name, old)
         for k, old, had in reversed(self._env):
             if had:
                 os.environ[k] = old
@@ -81,19 +88,21 @@ def main():
     sys.path.insert(0, str(here))
     sys.path.insert(0, str(pkg))
     sys.modules["pytest"] = _DummyPytest("pytest")
-    import test_af3_faster as t
+    import importlib
 
     failed = 0
     ran = 0
-    for name in sorted(n for n in dir(t) if n.startswith("test_")):
-        ran += 1
-        try:
-            _call(getattr(t, name))
-            print("ok", name)
-        except Exception:
-            failed += 1
-            print("FAIL", name)
-            traceback.print_exc()
+    for path in sorted(here.glob("test_*.py")):
+        t = importlib.import_module(path.stem)
+        for name in sorted(n for n in dir(t) if n.startswith("test_")):
+            ran += 1
+            try:
+                _call(getattr(t, name))
+                print("ok", f"{path.stem}.{name}")
+            except Exception:
+                failed += 1
+                print("FAIL", f"{path.stem}.{name}")
+                traceback.print_exc()
     print(f"ran {ran} failed {failed}")
     return 0 if failed == 0 else 1
 

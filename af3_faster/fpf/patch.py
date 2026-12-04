@@ -67,6 +67,23 @@ def _served_common(act, mask, kind="trimul", num_head=None):
     return S.served_reason(kind, act.shape, act.dtype, None if mask is None else mask.shape, num_head=num_head, cc=CC, pad=False) is None   # whole-input scope: the bucket itself is the tile multiple; cc so a by-N row (32-wide at N=96) is the multiple, not the H100 64 default
 
 
+RAGGED = {"triattn": None}                                                # af3_faster.extra.pairfuse sets a predicate here (its setting PAIR_RAGGED); None = the tiles decide, as the kit's add-on
+
+
+def _ragged_served(module, act, mask, num_head):
+    """True when the fused triangle-attention block serves this call at a pair size its tiles do NOT divide: every other test of the core's
+    serve layer holds (``served_reason(pad=True)`` skips the size test alone), the attention core between prologue and epilogue is the
+    provider's (``triatt_xla_core``; the kit's own Pallas core needs its blocks to divide the size), and the predicate set by
+    ``af3_faster.extra.pairfuse`` takes it: that module's ``fused_with_core`` then runs the prologue / epilogue kernels of
+    ``af3_faster.extra.triattn_flat``, whose tiles run across row boundaries."""
+    take = RAGGED["triattn"]
+    if take is None or getattr(module, "triatt_xla_core", None) is None:
+        return False
+    if S.served_reason("triattn", act.shape, act.dtype, None if mask is None else mask.shape, num_head=num_head, cc=CC, pad=True) is not None:
+        return False
+    return bool(take(act))
+
+
 def make_classes(stock_tm, stock_ga):
     """Build the two patched classes on top of the given stock classes (from any alphafold3 modules module object)."""
     from alphafold3.model.components import haiku_modules as hm
@@ -107,7 +124,7 @@ def make_classes(stock_tm, stock_ga):
             h = self.config.num_head
             c = act.shape[-1]
             d = S.head_dim(c, h)
-            if not _served_common(act, pair_mask, "triattn", num_head=h):
+            if not _served_common(act, pair_mask, "triattn", num_head=h) and not _ragged_served(self, act, pair_mask, h):
                 STATE["sites"][("triatt", "fallback", tuple(act.shape), str(act.dtype))] += 1
                 return super().__call__(act, pair_mask)
             STATE["sites"][("triatt", "fused", tuple(act.shape), str(act.dtype))] += 1
