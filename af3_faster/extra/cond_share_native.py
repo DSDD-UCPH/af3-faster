@@ -1,14 +1,17 @@
-"""COND_SHARE on alphafold3-colabfold 3.1.7 (sokrypton fork, OpenFold3 weights): the kit lever's change made on the NATIVE sampler source.
+"""COND_SHARE via targeted edits to the installed ``diffusion_head.sample`` source.
 
-The kit's ``levers/cond_share.py`` replaces ``diffusion_head.sample`` with a copy of the 3.0.x body. The 3.1.7 ``sample`` has more arguments
-(``global_config``) and more branches (chai / realign samplers, ``max_sigma``), so a copy would drop them. It already takes the current noise level as an
-unbatched scan input, but still carries ``noise_level_prev`` per sample (``jnp.tile`` of a schedule value): ``t_hat`` is therefore batched, and the
-single conditioning of every denoising step (noise embedding, single transitions, the 24 x 2 adaptive LayerNorm / scale / bias / zero projections of
-the diffusion transformer) is traced once per sample instead of once per step.
+The kit's ``levers/cond_share.py`` originally replaced ``diffusion_head.sample`` with a hardcoded copy of the 3.0.x body. That drops
+extra arguments/branches in newer releases (e.g. alphafold3-colabfold 3.1.7 ``global_config``, chai/realign samplers) and silently
+overwrites custom sampler code in modified 3.0.x forks (e.g. guided diffusion or post-diffusion geometry polish).
 
-The same change as the kit lever, on the installed module's own source, by exact text edits: the scan input becomes the pair
-(noise_level, noise_level_prev) = (noise_levels[1:], noise_levels[:-1]) and the carry is (key, positions). The numbers are the ones the carry held;
-only the batching changes. An edit whose anchor is no longer in the native source stops the lever by name (``native_supported``).
+Both 3.0.x (``unroll=4``) and 3.1.7 (``unroll=1``) carry ``noise_level_prev`` per sample (``jnp.tile`` of a schedule value), so
+``t_hat`` is batched and the per-step conditioning (noise embedding, single transitions, 24 x 2 AdaLN projections) is traced once per
+sample instead of once per step.
+
+This module makes the exact carry / scan-input split directly on the installed ``sample`` source: the scan input becomes
+``(noise_level, noise_level_prev) = (noise_levels[1:], noise_levels[:-1])`` and the carry becomes ``(key, positions)``, preserving
+the installed ``unroll`` setting and any extra logic in ``sample``. If any anchor is missing or appears more than once,
+``native_supported`` reports the miss and ``COND_SHARE`` is skipped rather than replacing ``sample``.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ EDITS = (
     ("    key, positions, noise_level_prev = carry\n", "    key, positions = carry\n    noise_level, noise_level_prev = noise_level   # LEVER: both unbatched scan inputs\n"),
     ("    return (key, positions_out, noise_level), positions_out\n", "    return (key, positions_out), positions_out\n"),
     ("      jnp.tile(noise_levels[None, 0], (num_samples,)),\n", ""),
-    ("hk.scan(apply_denoising_step, init, noise_levels[1:], unroll=1)", "hk.scan(apply_denoising_step, init, (noise_levels[1:], noise_levels[:-1]), unroll=1)"),
+    ("hk.scan(apply_denoising_step, init, noise_levels[1:], ", "hk.scan(apply_denoising_step, init, (noise_levels[1:], noise_levels[:-1]), "),
     ("  _, positions_out, _ = result\n", "  _, positions_out = result\n"),
 )
 
@@ -54,7 +57,8 @@ def make(DH, stock, state: dict):
     if src is None:
         raise RuntimeError(f"COND_SHARE: native sample not editable ({why})")
     ns = dict(vars(DH))
-    exec(compile(src, "<af3_faster cond_share native sample>", "exec"), ns)   # noqa: S102 - the installed module's own source, five exact edits
+    flags = getattr(getattr(DH, "annotations", None), "compiler_flag", 0)
+    exec(compile(src, "<af3_faster cond_share native sample>", "exec", flags=flags), ns)   # noqa: S102 - the installed module's own source, five exact edits
     edited = ns["sample"]
 
     @functools.wraps(stock)

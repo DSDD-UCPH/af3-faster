@@ -87,13 +87,9 @@ def install() -> bool:
     if _STATE["installed"]:
         return True
     from alphafold3.model.network import diffusion_head as DH
-    from af3_faster import compat
+    from af3_faster.extra import cond_share_native
     _STATE["stock"] = DH.sample
-    if compat.native_sample_has_param("global_config"):        # 3.1.7: the native source is edited, not replaced by a 3.0.x copy
-        from af3_faster.extra import cond_share_native
-        DH.sample = cond_share_native.make(DH, DH.sample, _STATE)
-    else:
-        DH.sample = _make(DH)
+    DH.sample = cond_share_native.make(DH, DH.sample, _STATE)
     _STATE["installed"] = True
     return True
 

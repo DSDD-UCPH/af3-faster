@@ -374,3 +374,156 @@ def test_main_missing_script_exits(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as ei:
         main(["--mode", "off", "--json_path=x.json"])
     assert ei.value.code == EXIT_NOT_ACTIVE
+
+
+def _load_mod(tmp_path: Path, name: str, source: str):
+    import importlib.util
+    path = tmp_path / f"{name}.py"
+    path.write_text(source, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_SAMPLE_30X_GUIDED = '''
+from __future__ import annotations
+
+EVENTS = []
+
+
+def _custom_guidance(pos, noise_level):
+    EVENTS.append(("guide", noise_level))
+    return pos + 1
+
+
+def _custom_polish(pos):
+    EVENTS.append(("polish", pos))
+    return pos + 10
+
+
+def sample(denoising_step, batch, key, config):
+  def apply_denoising_step(carry, noise_level):
+    key, positions, noise_level_prev = carry
+    positions_out = denoising_step(positions, noise_level_prev)
+    positions_out = _custom_guidance(positions_out, noise_level)
+    return (key, positions_out, noise_level), positions_out
+
+  num_samples = 2
+  noise_levels = [10, 5, 1]
+  positions = 0
+  init = (
+      [0, 1],
+      positions,
+      jnp.tile(noise_levels[None, 0], (num_samples,)),
+  )
+  apply_denoising_step = hk.vmap(apply_denoising_step, in_axes=(0, None), split_rng=True)
+  result, _ = hk.scan(apply_denoising_step, init, noise_levels[1:], unroll=4)
+  _, positions_out, _ = result
+  positions_out = _custom_polish(positions_out)
+  return {"atom_positions": positions_out}
+'''
+
+
+_SAMPLE_317 = '''
+def sample(denoising_step, batch, key, config, global_config=None):
+  def apply_denoising_step(carry, noise_level):
+    key, positions, noise_level_prev = carry
+    positions_out = denoising_step(positions, noise_level_prev)
+    return (key, positions_out, noise_level), positions_out
+
+  init = (
+      key,
+      positions,
+      jnp.tile(noise_levels[None, 0], (num_samples,)),
+  )
+  result, _ = hk.scan(apply_denoising_step, init, noise_levels[1:], unroll=1)
+  _, positions_out, _ = result
+  return {"atom_positions": positions_out}
+'''
+
+
+_SAMPLE_INCOMPAT = '''
+def sample(denoising_step, batch, key, config):
+  def apply_denoising_step(carry, noise_level):
+    key, positions, noise_level_prev, extra_state = carry
+    return (key, positions, noise_level, extra_state), positions
+
+  result, _ = hk.scan(apply_denoising_step, init, noise_levels[1:], unroll=4)
+  return {"atom_positions": result[1]}
+'''
+
+
+def test_cond_share_edits_native_30x_and_317_and_preserves_custom_logic(tmp_path, monkeypatch):
+    import sys
+    from af3_faster.extra import cond_share_native as CN
+    from af3_faster.levers import cond_share as CS
+
+    m30 = _load_mod(tmp_path, "fake_dh_30", _SAMPLE_30X_GUIDED)
+    src30, why30 = CN.edited_source(m30.sample)
+    assert why30 is None and "unroll=4" in src30 and "_custom_guidance" in src30 and "_custom_polish" in src30
+
+    m317 = _load_mod(tmp_path, "fake_dh_317", _SAMPLE_317)
+    src317, why317 = CN.edited_source(m317.sample)
+    assert why317 is None and "unroll=1" in src317
+
+    mbad = _load_mod(tmp_path, "fake_dh_bad", _SAMPLE_INCOMPAT)
+    src_bad, why_bad = CN.edited_source(mbad.sample)
+    assert src_bad is None and why_bad.startswith("anchor_missing:")
+
+    # Execute the installed lever on the guided 3.0.x module: custom guidance & polish must still run,
+    # scan input must be the unbatched (noise_levels[1:], noise_levels[:-1]) pair, and unroll=4 must stay.
+    scan_calls = []
+
+    class FakeHk:
+        @staticmethod
+        def vmap(fn, **_kw):
+            return fn
+
+        @staticmethod
+        def scan(fn, init, xs, unroll=None):
+            scan_calls.append((init, xs, unroll))
+            carry = init
+            for lvl, prev in zip(xs[0], xs[1]):
+                carry, _ = fn(carry, (lvl, prev))
+            return carry, None
+
+    m30.hk = FakeHk
+    m30.jnp = types.SimpleNamespace(tile=lambda *a: (_ for _ in ()).throw(AssertionError("jnp.tile should be removed")))
+
+    for name, mod in (
+        ("alphafold3", types.ModuleType("alphafold3")),
+        ("alphafold3.model", types.ModuleType("alphafold3.model")),
+        ("alphafold3.model.network", types.ModuleType("alphafold3.model.network")),
+        ("alphafold3.model.network.diffusion_head", m30),
+    ):
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    orig_sample = m30.sample
+    CS._STATE.update(installed=False, traced=0, stock=None)
+    try:
+        assert CS.install() is True
+        seen_prev = []
+        out = m30.sample(lambda pos, t_prev: (seen_prev.append(t_prev) or pos), None, None, None)
+        assert scan_calls == [(([0, 1], 0), ([5, 1], [10, 5]), 4)]
+        assert seen_prev == [10, 5]
+        assert m30.EVENTS == [("guide", 5), ("guide", 1), ("polish", 2)]
+        assert out == {"atom_positions": 12}
+    finally:
+        CS.uninstall()
+    assert m30.sample is orig_sample
+
+
+def test_cond_share_skip_reason_guards_incompatible_sample(monkeypatch):
+    from af3_faster.extra import cond_share_native as CN
+    from af3_faster.install import _skip_reason
+
+    monkeypatch.setattr(compat, "native_has_cond_share", lambda: True)
+    assert _skip_reason("COND_SHARE") == "native_sample_scan_share"
+
+    monkeypatch.setattr(compat, "native_has_cond_share", lambda: False)
+    monkeypatch.setattr(CN, "native_supported", lambda: (True, None))
+    assert _skip_reason("COND_SHARE") is None
+
+    monkeypatch.setattr(CN, "native_supported", lambda: (False, "anchor_missing:x"))
+    assert _skip_reason("COND_SHARE") == "native_sample_unsupported"

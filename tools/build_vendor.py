@@ -59,26 +59,22 @@ def native_has_atom_cond() -> bool:"""),
      """    if lever == "ATOM_COND_HOIST" and compat.native_has_atom_cond():
         return NATIVE_SKIP[lever]
 """,
-     """    if lever == "COND_SHARE" and compat.native_sample_has_param("global_config"):
-        # The kit copy re-implements the 3.0.x ``sample`` body; a native sample that gained arguments (3.1.7) has moved on. The lever then
-        # edits the native source itself (extra/cond_share_native.py); a native sample those edits no longer fit stays as it is.
+     """    if lever == "COND_SHARE":
+        # Edit the installed native ``sample`` source rather than replacing it with a hardcoded 3.0.x copy
+        # (preserves 3.1.x arguments/branches and any custom fork logic; skips cleanly if anchors differ).
         from af3_faster.extra import cond_share_native
-        return None if cond_share_native.native_supported()[0] else "native_sample_signature"
+        return None if cond_share_native.native_supported()[0] else "native_sample_unsupported"
     if lever == "ATOM_COND_HOIST" and compat.native_has_atom_cond():
         return NATIVE_SKIP[lever]
 """),
-    # COND_SHARE on 3.1.7: the native sample() source is edited (the same carry / scan-input split), not replaced by the 3.0.x copy.
+    # COND_SHARE: edit the installed native sample() source (the same carry / scan-input split), never replace it with a hardcoded copy.
     ("levers/cond_share.py",
      """    _STATE["stock"] = DH.sample
     DH.sample = _make(DH)
 """,
-     """    from af3_faster import compat
+     """    from af3_faster.extra import cond_share_native
     _STATE["stock"] = DH.sample
-    if compat.native_sample_has_param("global_config"):        # 3.1.7: the native source is edited, not replaced by a 3.0.x copy
-        from af3_faster.extra import cond_share_native
-        DH.sample = cond_share_native.make(DH, DH.sample, _STATE)
-    else:
-        DH.sample = _make(DH)
+    DH.sample = cond_share_native.make(DH, DH.sample, _STATE)
 """),
     # cuda_80 on compute capability 10.0 and 12.x: af3-faster's own sm_100 / sm_120 builds of the same kernel (bin/cuda/sm_100, bin/cuda/sm_120), chosen by the device's arch; the kit measured the row on 8.0 only.
     ('_core/kernels/triattn_xla/_sm80.py', 'def lib_entry() -> Optional[dict]:\n    for b in binaries("cuda"):\n        if b.get("role") == "sm80_fwd":\n            return b\n    return None\n', 'def _arch() -> str:\n    """The library arch that serves this device: the 2x128 builds on compute capability 12.0 / 8.6 / 8.9, sm_120 on the other 12.x and sm_100 on 10.x\n    (af3-faster\'s builds of the same kernel), else sm_80 (the kit\'s library)."""\n    try:\n        import jax\n        cc = str(jax.devices()[0].compute_capability)\n        if cc in ARCH_BY_CC:\n            return ARCH_BY_CC[cc]\n        return "sm_120" if cc.startswith("12.") else "sm_100" if cc.startswith("10.") else "sm_80"\n    except Exception:  # noqa: BLE001 - no device: the kit\'s own library\n        return "sm_80"\n\n\ndef lib_entry() -> Optional[dict]:\n    arch = _arch()\n    for b in binaries("cuda"):\n        if b.get("role") == "sm80_fwd" and b.get("arch", "sm_80") == arch:\n            return b\n    return None\n'),
