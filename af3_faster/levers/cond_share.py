@@ -20,7 +20,9 @@ unchanged; the arithmetic per element is the stock expression on the stock dtype
 depends on XLA/cuBLAS choosing the same kernels at the smaller M and the same fusions around the broadcast — a property of the compiled
 program, not something this source guarantees.
 
-Scope: ``diffusion_head.sample`` is REPLACED by this module's ``sample`` (same signature, same body but for the carry/input split). It is
+Scope: ``diffusion_head.sample`` is rebound to the INSTALLED sampler's own source with that carry/input split made by exact text edits
+(``af3_faster/extra/cond_share_native.py``): the tree's arguments, branches and ``unroll`` stay, and a sampler the edits do not fit, or
+one that is wrapped, decorated, a closure or from another module, is left as it is (the lever is skipped by name). It is
 installed FIRST among the tree levers so SAMPLER_BF16's scope wrapper and ATOM_COND_HOIST's precompute wrapper wrap it (fpf_launch
 TREE_LEVERS order). The memory mode's SAMPLES_PER_PASS chunked sampler re-implements ``sample``'s body (big_levers), so this lever is not
 part of that mode's composition.
@@ -38,49 +40,6 @@ _STATE = {"installed": False, "traced": 0, "stock": None}
 
 def wanted(environ=os.environ) -> bool:
     return environ.get(ENV_SWITCH, "") == "1"
-
-
-def _make(DH):
-    import haiku as hk
-    import jax
-    import jax.numpy as jnp
-
-    def sample(denoising_step, batch, key, config):
-        """diffusion_head.sample line for line; the carry is (key, positions) per sample, the scan input is (noise_level, noise_level_prev)
-        shared by the samples of a step."""
-        _STATE["traced"] += 1
-        mask = batch.predicted_structure_info.atom_mask
-
-        def apply_denoising_step(carry, levels):
-            key, positions = carry
-            noise_level, noise_level_prev = levels                        # LEVER: both from the schedule (unbatched under hk.vmap), not from the per-sample carry
-            key, key_noise, key_aug = jax.random.split(key, 3)
-            positions = DH.random_augmentation(rng_key=key_aug, positions=positions, mask=mask)
-            gamma = config.gamma_0 * (noise_level > config.gamma_min)
-            t_hat = noise_level_prev * (1 + gamma)
-            noise_scale = config.noise_scale * jnp.sqrt(jnp.maximum(t_hat**2 - noise_level_prev**2, 0.0))
-            noise = noise_scale * jax.random.normal(key_noise, positions.shape)
-            positions_noisy = positions + noise
-            positions_denoised = denoising_step(positions_noisy, t_hat)   # t_hat unbatched: the step's conditioning is traced once for the num_samples samples
-            grad = (positions_noisy - positions_denoised) / t_hat
-            d_t = noise_level - t_hat
-            positions_out = positions_noisy + config.step_scale * d_t * grad
-            return (key, positions_out), positions_out
-
-        num_samples = config.num_samples
-        noise_levels = DH.noise_schedule(jnp.linspace(0, 1, config.steps + 1))
-        key, noise_key = jax.random.split(key)
-        positions = jax.random.normal(noise_key, (num_samples,) + mask.shape + (3,))
-        positions *= noise_levels[0]
-        init = (jax.random.split(key, num_samples), positions)
-        step = hk.vmap(apply_denoising_step, in_axes=(0, None), split_rng=(not hk.running_init()))
-        result, _ = hk.scan(step, init, (noise_levels[1:], noise_levels[:-1]), unroll=4)
-        _, positions_out = result
-        final_dense_atom_mask = jnp.tile(mask[None], (num_samples, 1, 1))
-        return {"atom_positions": positions_out, "mask": final_dense_atom_mask}
-
-    sample._cond_share = True
-    return sample
 
 
 def install() -> bool:

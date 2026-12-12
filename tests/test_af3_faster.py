@@ -526,4 +526,130 @@ def test_cond_share_skip_reason_guards_incompatible_sample(monkeypatch):
     assert _skip_reason("COND_SHARE") is None
 
     monkeypatch.setattr(CN, "native_supported", lambda: (False, "anchor_missing:x"))
-    assert _skip_reason("COND_SHARE") == "native_sample_unsupported"
+    assert _skip_reason("COND_SHARE") == "native_sample_unsupported:anchor_missing"     # the reason names the cause, without the anchor text
+    monkeypatch.setattr(CN, "native_supported", lambda: (False, "wrapped"))
+    assert _skip_reason("COND_SHARE") == "native_sample_unsupported:wrapped"
+
+
+_SAMPLE_LIVE = '''
+SCALE = 1
+
+
+class hk:
+    @staticmethod
+    def scan(fn, init, xs, unroll=None):
+        carry = init
+        for lvl, prev in zip(*xs):
+            carry, _ = fn(carry, (lvl, prev))
+        return carry, None
+
+
+def _helper(pos):
+    return pos
+
+
+def sample(denoising_step, batch, key, config, bonus=SCALE):
+  def apply_denoising_step(carry, noise_level):
+    key, positions, noise_level_prev = carry
+    positions_out = _helper(positions) + SCALE
+    return (key, positions_out, noise_level), positions_out
+
+  noise_levels = [3, 2, 1]
+  positions = 0
+  init = (
+      key,
+      positions,
+      jnp.tile(noise_levels[None, 0], (num_samples,)),
+  )
+  result, _ = hk.scan(apply_denoising_step, init, noise_levels[1:], unroll=4)
+  _, positions_out, _ = result
+  return {"atom_positions": positions_out + bonus}
+'''
+
+
+def _as_diffusion_head(monkeypatch, mod):
+    import sys
+    for name, m in (("alphafold3", types.ModuleType("alphafold3")), ("alphafold3.model", types.ModuleType("alphafold3.model")),
+                    ("alphafold3.model.network", types.ModuleType("alphafold3.model.network")),
+                    ("alphafold3.model.network.diffusion_head", mod)):
+        monkeypatch.setitem(sys.modules, name, m)
+
+
+def test_cond_share_edited_sampler_runs_on_the_live_module_globals(tmp_path):
+    """A module-level name changed AFTER the lever is in (a fork's guidance scale, a helper another lever rebinds) reaches the edited sampler."""
+    from af3_faster.extra import cond_share_native as CN
+    mod = _load_mod(tmp_path, "fake_dh_live", _SAMPLE_LIVE)
+    state = {"traced": 0}
+    edited = CN.make(mod, mod.sample, state)
+    assert edited(None, None, 0, None) == {"atom_positions": 3}     # two steps of +SCALE, plus the default argument
+    mod.SCALE = 100                                             # a run-time toggle of the module
+    assert edited(None, None, 0, None) == {"atom_positions": 201}   # the steps at the new scale; the default keeps its import-time value
+    mod._helper = lambda pos: pos + 1000                        # a later rebind of a helper the sampler calls
+    assert edited(None, None, 0, None) == {"atom_positions": 2201}
+    assert state["traced"] == 3 and edited._native and edited._stock is mod.sample and edited.__wrapped__ is mod.sample
+
+
+def test_cond_share_steps_aside_for_a_sampler_it_cannot_rebuild(tmp_path, monkeypatch):
+    """Wrapped, decorated, closure and foreign-module samplers: rebuilding them from text would drop code or names, so the lever is skipped."""
+    import functools
+    from af3_faster.extra import cond_share_native as CN
+    from af3_faster.install import _skip_reason
+
+    mod = _load_mod(tmp_path, "fake_dh_guard", _SAMPLE_LIVE)
+    inner = mod.sample
+    assert CN.edited_source(inner, module=mod)[1] is None
+
+    @functools.wraps(inner)
+    def wrapped(*a, **k):                                       # a fork (or another tool) around the sampler: getsource reads through it
+        out = inner(*a, **k)
+        out["polished"] = True
+        return out
+
+    assert CN.edited_source(wrapped) == (None, "wrapped")
+    with pytest.raises(RuntimeError, match="wrapped"):
+        CN.make(mod, wrapped, {"traced": 0})
+
+    def outer(scale):
+        def sample(denoising_step, batch, key, config):
+            return scale
+        return sample
+
+    assert CN.edited_source(outer(3)) == (None, "closure")
+    assert CN.edited_source(functools.partial(inner, None)) == (None, "not_a_function")
+
+    other = _load_mod(tmp_path, "fake_dh_other", _SAMPLE_LIVE)
+    assert CN.edited_source(other.sample, module=mod) == (None, "foreign_module")   # defined elsewhere, bound onto the module
+
+    deco = _load_mod(tmp_path, "fake_dh_deco", _SAMPLE_LIVE.replace("def sample(", "def _same(f):\n    return f\n\n\n@_same\ndef sample(", 1))
+    assert CN.edited_source(deco.sample, module=deco) == (None, "decorated")
+
+    # through the installer: the wrapped sampler stays bound, and the skip reason names the cause
+    mod.sample = wrapped
+    _as_diffusion_head(monkeypatch, mod)
+    monkeypatch.setattr(compat, "native_has_cond_share", lambda: False)
+    assert CN.native_supported() == (False, "wrapped")
+    assert _skip_reason("COND_SHARE") == "native_sample_unsupported:wrapped"
+    assert mod.sample is wrapped
+
+
+def test_cond_share_stays_supported_once_installed_and_wrapped_by_later_levers(tmp_path, monkeypatch):
+    """After install, ``DH.sample`` is the lever's wrapper and later levers wrap it again: the question is still asked of the stock sampler."""
+    from af3_faster.extra import cond_share_native as CN
+    from af3_faster.levers import cond_share as CS
+    mod = _load_mod(tmp_path, "fake_dh_inst", _SAMPLE_LIVE)
+    _as_diffusion_head(monkeypatch, mod)
+    stock = mod.sample
+    CS._STATE.update(installed=False, traced=0, stock=None)
+    try:
+        assert CS.install() is True and CN.native_supported() == (True, None)
+        inner = mod.sample
+
+        def later_lever(*a, **k):                               # no functools.wraps: only the lever's state leads back to the stock sampler
+            return inner(*a, **k)
+
+        mod.sample = later_lever
+        assert CN.native_supported() == (True, None)
+        assert mod.sample(None, None, 0, None) == {"atom_positions": 3}
+    finally:
+        CS.uninstall()
+    assert mod.sample is stock
