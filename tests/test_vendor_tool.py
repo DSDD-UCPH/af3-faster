@@ -69,18 +69,28 @@ def _patched(V, rel, base):
     return base
 
 
-def test_wrapper_patches_reproduce_the_tree_from_main():
-    """The kit's af3_fast sources are not in any checkout here: the wrapper files on ``main`` are the unpatched generated ones."""
+# The commit of this repository whose wrapper files are the tool's unpatched output, by vendored kit commit. ``main`` was that
+# base only until the patched tree was released there; a patch whose old text is part of its new text applies twice to a patched file.
+WRAPPER_BASE = {"f4f62fa6592ae4938d49b1757bea0cfeff9f468e": "6f4871d47a3dca946bd8c45dbb4770a190cf4270"}
+
+
+def test_wrapper_patches_reproduce_the_tree_from_the_generated_base():
+    """The kit's af3_fast sources are not in any checkout here: WRAPPER_BASE names the commit that holds the unpatched generated ones."""
     import shutil
+    import subprocess
     V = _tool()
     if not (ROOT / ".git").exists() or not shutil.which("git"):
         pytest.skip("not a git checkout")
+    kit = json.loads((PKG / "_core" / "VENDORED.json").read_text())["git_sha"]
+    assert kit in WRAPPER_BASE, f"a new kit commit is vendored ({kit}): record the commit that holds its unpatched wrapper files"
+    ref = WRAPPER_BASE[kit]
+    if subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", ref + "^{commit}"], capture_output=True).returncode != 0:
+        pytest.skip("the base commit is not in this clone (shallow)")
     rels = sorted({rel for rel, _, _ in V.LOCAL_PATCHES if not rel.startswith("_core/")})
     assert rels
     for rel in rels:
-        base = _show(ROOT, "main", "af3_faster/" + rel)
-        if base is None:
-            pytest.skip("no main ref")
+        base = _show(ROOT, ref, "af3_faster/" + rel)
+        assert base is not None, rel
         assert _patched(V, rel, base) == (PKG / rel).read_text(), rel
 
 

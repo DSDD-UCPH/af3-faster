@@ -126,8 +126,7 @@ def install() -> bool:
     table = DG._STATE.get("table")
     if table is None:
         try:
-            dev = profiles.device()
-            entry = profiles.load().get("compute_capability", {}).get(dev.cc or "", {}).get("dit_gemm")
+            entry = profiles.card_entry("dit_gemm")[1]
             table = DG.table_for(entry, DG.device_cores()) if entry is not None else {}
         except Exception:  # noqa: BLE001
             table = {}
@@ -185,6 +184,124 @@ def install() -> bool:
         prep["zero_w"] = jnp.reshape(jnp.transpose(flat["zero_w"], (1, 0, 2)), (flat["zero_w"].shape[1], -1)).astype(LOW)
         return prep
 
+    # ``DIT_FLAT_RESLN`` = "<rows per program>,<warps>[,<from tokens>]", e.g. "1,1,128": a block's residual add and the adaptive LayerNorm
+    # that follows it as one two-output kernel (the new activation in float32, the normed one in bfloat16), the samples folded into
+    # the rows, the gate and the conditioning terms read at a run-time offset from the step's two products. Close to the XLA lines,
+    # not bit for bit: the gate and the scale are made in float32, the moments are summed in three 256-channel parts.
+    resln_cfg = [int(v) for v in str(xcfg.get("DIT_FLAT_RESLN", "") or "").split(",") if v.strip()]
+    if resln_cfg and resln_cfg[0] <= 0:      # "0" turns it off, as the empty string does
+        resln_cfg = []
+    # ``DIT_FLAT_RESLN_MASKED=1``: also under a transition mask (OpenFold3 lineage). The transition's gated output is multiplied by
+    # the tokens' 0 / 1 mask in the kernel before the add, as the stock lines do.
+    resln_masked = str(xcfg.get("DIT_FLAT_RESLN_MASKED", "0") or "0").strip() == "1"
+
+    def _resln_stock(x, o, terms, zero, zb, cb, idx, tm=None):
+        ch = x.shape[-1]
+        z = jax.lax.dynamic_slice_in_dim(zero, idx[0], ch, axis=-1)
+        g = jax.nn.sigmoid(z + zb) * o
+        if tm is not None:
+            g = g * tm[..., None].astype(g.dtype)
+        r = x + g
+        tt = jax.lax.dynamic_slice_in_dim(terms, idx[1], 2 * ch, axis=-1)
+        mean = jnp.mean(r, axis=-1, keepdims=True)
+        n = (r - mean) * jax.lax.rsqrt(jnp.var(r, axis=-1, keepdims=True) + 1e-5)
+        return r, (jax.nn.sigmoid(tt[..., :ch] + cb) * n + tt[..., ch:]).astype(LOW)
+
+    def _resln_kernel(x, o, terms, zero, zb, cb, idx, tm=None):
+        from jax.experimental import pallas as pl
+        from jax.experimental.pallas import triton as plgpu
+        bm, warps = resln_cfg[0], (resln_cfg[1] if len(resln_cfg) > 1 else 4)
+        m, ch = x.shape
+        mt = terms.shape[0]
+        part = 256
+        f32 = jnp.float32
+
+        def kernel(x_ref, o_ref, t_ref, z_ref, zb_ref, cb_ref, i_ref, *rest):
+            m_ref, r_ref, n_ref = rest if tm is not None else (None,) + rest
+            zo, to = i_ref[0], i_ref[1]
+            keep = None if m_ref is None else m_ref[...].astype(f32)[:, None]
+            rs, total = [], jnp.zeros((bm,), f32)
+            for j in range(ch // part):
+                c = pl.ds(j * part, part)
+                g = jax.nn.sigmoid(plgpu.load(z_ref.at[:, pl.ds(zo + j * part, part)]).astype(f32) + zb_ref[c].astype(f32)[None, :])
+                go = g * o_ref[:, c].astype(f32)
+                r = x_ref[:, c] + (go if keep is None else go * keep)
+                r_ref[:, c] = r
+                rs.append(r)
+                total = total + jnp.sum(r, axis=1)
+            mean = (total / ch)[:, None]
+            rs = [r - mean for r in rs]
+            sq = jnp.zeros((bm,), f32)
+            for d in rs:
+                sq = sq + jnp.sum(d * d, axis=1)
+            inv = jax.lax.rsqrt(sq / ch + 1e-5)[:, None]
+            for j, d in enumerate(rs):
+                c = pl.ds(j * part, part)
+                s = jax.nn.sigmoid(plgpu.load(t_ref.at[:, pl.ds(to + j * part, part)]).astype(f32) + cb_ref[c].astype(f32)[None, :])
+                bias = plgpu.load(t_ref.at[:, pl.ds(to + ch + j * part, part)]).astype(f32)
+                n_ref[:, c] = (s * (d * inv) + bias).astype(n_ref.dtype)
+
+        rows = pl.BlockSpec((bm, ch), lambda p: (p, 0))
+        per = mt // bm
+        cond = lambda width: pl.BlockSpec((bm, width), lambda p: (p % per, 0))
+        vec = pl.BlockSpec((ch,), lambda p: (0,))
+        in_specs = [rows, rows, cond(terms.shape[1]), cond(zero.shape[1]), vec, vec, pl.BlockSpec((2,), lambda p: (0,))]
+        args = [x, o, terms, zero, zb, cb, idx]
+        if tm is not None:
+            per_m = tm.shape[0] // bm
+            in_specs.append(pl.BlockSpec((bm,), lambda p: (p % per_m,)))
+            args.append(tm.astype(f32))
+        return pl.pallas_call(
+            kernel, name="af3x_dit_resln" + ("_masked" if tm is not None else ""), grid=(m // bm,),
+            in_specs=in_specs,
+            out_specs=[rows, rows], out_shape=[jax.ShapeDtypeStruct((m, ch), f32), jax.ShapeDtypeStruct((m, ch), LOW)],
+            compiler_params=plgpu.CompilerParams(num_warps=warps, num_stages=1), interpret=interpret)(*args)
+
+    def _resln_fits(m, mt, ch):
+        return bool(resln_cfg) and ch % 256 == 0 and m % resln_cfg[0] == 0 and mt % resln_cfg[0] == 0
+
+    @jax.custom_batching.custom_vmap
+    def resln(x, o, terms, zero, zb, cb, idx):
+        if _resln_fits(x.shape[0], terms.shape[0], x.shape[1]):
+            traced["resln"] = traced.get("resln", 0) + 1
+            return _resln_kernel(x, o, terms, zero, zb, cb, idx)
+        traced["resln_aside"] = traced.get("resln_aside", 0) + 1
+        return _resln_stock(x, o, terms, zero, zb, cb, idx)
+
+    @resln.def_vmap
+    def resln_vmap(axis_size, in_batched, x, o, terms, zero, zb, cb, idx):
+        xb, ob, tb, zrb = in_batched[:4]
+        n, ch = x.shape[-2], x.shape[-1]
+        if any(in_batched[4:]) or not (xb and ob) or tb != zrb or not _resln_fits(axis_size * n, n, ch):
+            traced["resln_aside"] = traced.get("resln_aside", 0) + 1
+            axes = tuple(0 if b else None for b in in_batched)
+            return jax.vmap(_resln_stock, in_axes=axes)(x, o, terms, zero, zb, cb, idx), (True, True)
+        fold = lambda a: a.reshape((axis_size * n,) + a.shape[2:])
+        traced["resln"] = traced.get("resln", 0) + 1
+        r, xn = _resln_kernel(fold(x), fold(o), fold(terms) if tb else terms, fold(zero) if tb else zero, zb, cb, idx)
+        return (r.reshape((axis_size, n, ch)), xn.reshape((axis_size, n, ch))), (True, True)
+
+    @jax.custom_batching.custom_vmap
+    def resln_m(x, o, terms, zero, zb, cb, idx, tm):
+        if _resln_fits(x.shape[0], terms.shape[0], x.shape[1]) and tm.shape[0] % resln_cfg[0] == 0:
+            traced["resln"] = traced.get("resln", 0) + 1
+            return _resln_kernel(x, o, terms, zero, zb, cb, idx, tm)
+        traced["resln_aside"] = traced.get("resln_aside", 0) + 1
+        return _resln_stock(x, o, terms, zero, zb, cb, idx, tm)
+
+    @resln_m.def_vmap
+    def resln_m_vmap(axis_size, in_batched, x, o, terms, zero, zb, cb, idx, tm):
+        xb, ob, tb, zrb = in_batched[:4]
+        n, ch = x.shape[-2], x.shape[-1]
+        if any(in_batched[4:]) or not (xb and ob) or tb != zrb or not _resln_fits(axis_size * n, n, ch) or tm.shape[0] % resln_cfg[0]:
+            traced["resln_aside"] = traced.get("resln_aside", 0) + 1
+            axes = tuple(0 if b else None for b in in_batched)
+            return jax.vmap(_resln_stock, in_axes=axes)(x, o, terms, zero, zb, cb, idx, tm), (True, True)
+        fold = lambda a: a.reshape((axis_size * n,) + a.shape[2:])
+        traced["resln"] = traced.get("resln", 0) + 1
+        r, xn = _resln_kernel(fold(x), fold(o), fold(terms) if tb else terms, fold(zero) if tb else zero, zb, cb, idx, tm)
+        return (r.reshape((axis_size, n, ch)), xn.reshape((axis_size, n, ch))), (True, True)
+
     def flat_step(act, mask, single_cond, prep, name, trans_mask, logits_of):
         """The stack as straight-line code. ``logits_of(b)``: block ``b``'s pair logits [H, N, N]."""
         ch = act.shape[-1]
@@ -195,8 +312,10 @@ def install() -> bool:
         var = jnp.var(single_cond, axis=-1, keepdims=True)
         normed = ((single_cond - mean) * jax.lax.rsqrt(var + 1e-5)).astype(LOW)
         terms = jnp.dot(normed, prep["cond_w"])                                    # [N, blocks * 4 ch]: per block attention | transition, scale | bias
+        terms_flat = terms
         terms = jnp.reshape(terms, terms.shape[:-1] + (nb, 2, 2 * ch))
         zero = jnp.dot(single_cond.astype(LOW), prep["zero_w"])                    # [N, blocks * 2 ch]: per block the two gates
+        zero_flat = zero
         zero = jnp.reshape(zero, zero.shape[:-1] + (nb, 2, ch))
         o1, o2, o3 = heads * key_dim, 2 * heads * key_dim, 2 * heads * key_dim + heads * value_dim
         block_axis = terms.ndim - 3
@@ -217,10 +336,24 @@ def install() -> bool:
         def gate(output, z, b, site):
             return jax.nn.sigmoid(z[..., site, :] + prep["zero_b"][b][site]) * output
 
+        mask_ok = trans_mask is None or (resln_masked and trans_mask.ndim == 1 and trans_mask.shape[0] == act.shape[0])
+        fused = (bool(resln_cfg) and mask_ok and act.dtype == jnp.float32
+                 and int(act.shape[0]) >= (resln_cfg[2] if len(resln_cfg) > 2 else 0))
+
+        def res_ln(x, o, b, site):
+            """x + gate(o) of (b, site) and the adaptive LayerNorm of the site after it (the next block's first for site 1)."""
+            nxt = 2 * b + site + 1
+            idx = jnp.asarray([(2 * b + site) * ch, nxt * 2 * ch], jnp.int32)
+            ops = (x, o.astype(LOW), terms_flat, zero_flat, prep["zero_b"][b][site], prep["cond_b"][nxt // 2][nxt % 2], idx)
+            if site == 1 and trans_mask is not None:          # only the transition's update is masked
+                return resln_m(*ops, trans_mask)
+            return resln(*ops)
+
+        xn_next = None
         for b in range(nb):
             # attention: dit_gemm's self_attention with this block's prepared operands
             t, z = of_block(terms, b), of_block(zero, b)
-            xn = adaptive_ln(act, t, b, 0)
+            xn = adaptive_ln(act, t, b, 0) if xn_next is None else xn_next
             y = product["qkvg"](xn, prep["qkvg"][b])
             q = jnp.reshape(y[:, :o1], (-1, heads, key_dim)) + prep["bq"][b]
             k = jnp.reshape(y[:, o1:o2], (-1, heads, key_dim))
@@ -231,13 +364,19 @@ def install() -> bool:
                 weighted = DA.stock_core(q, k, v, lg, mask, key_dim, xn.dtype)
             weighted = jnp.asarray(weighted, dtype=xn.dtype)
             weighted = jnp.reshape(weighted, weighted.shape[:-2] + (-1,)) * jax.nn.sigmoid(y[:, o3:])
-            act = act + gate(product["out"](weighted, prep["out"][b]), z, b, 0)
-            # transition: the SwiGLU on its tile, the output projection, the gate, OpenFold3's transition mask
-            xn = adaptive_ln(act, t, b, 1)
-            out = gate(product["trans"](glu(xn, prep["glu"][b]), prep["trans"][b]), z, b, 1)
-            if trans_mask is not None:
-                out = out * trans_mask[..., None].astype(out.dtype)
-            act = act + out
+            if fused:
+                act, xn = res_ln(act, product["out"](weighted, prep["out"][b]), b, 0)
+            else:
+                act = act + gate(product["out"](weighted, prep["out"][b]), z, b, 0)
+                # transition: the SwiGLU on its tile, the output projection, the gate, OpenFold3's transition mask
+                xn = adaptive_ln(act, t, b, 1)
+            if fused and b + 1 < nb:
+                act, xn_next = res_ln(act, product["trans"](glu(xn, prep["glu"][b]), prep["trans"][b]), b, 1)
+            else:
+                out = gate(product["trans"](glu(xn, prep["glu"][b]), prep["trans"][b]), z, b, 1)
+                if trans_mask is not None:
+                    out = out * trans_mask[..., None].astype(out.dtype)
+                act = act + out
             traced["blocks"] += 1
         return act
 

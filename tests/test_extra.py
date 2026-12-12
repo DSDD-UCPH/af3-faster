@@ -56,8 +56,15 @@ def test_same_levers_on_every_gpu_and_only_launch_settings_differ():
         assert set(p.levers) - set(ref.levers) == ({"dit_rowshared"} if dit else set()) and set(ref.levers) <= set(p.levers), key
         keys = {"ATOM_KEYS"} if p.id in ("8.6", "8.9") else set()                        # the atom key window read in place: 2 % per seed there
         hoist = {"OF3_HOIST_MAX_TOKENS"} if p.id in ("8.0", "9.0", "12.0") else set()    # OpenFold3's resident token logits: these fit more per GiB
-        between = {"PAIR_RAGGED", "DITGEMM_RAGGED", "DITATTN_RAGGED"} if p.id in ("8.9", "12.0") else set()   # token counts between multiples of 64 on the fused path: measured there
-        assert all(k.startswith("LAUNCH_") for k in differs - mem_unroll - dit - keys - hoist - between), (key, differs)   # otherwise an entry only changes how a kernel is launched
+        between = {"PAIR_RAGGED", "DITGEMM_RAGGED", "DITATTN_RAGGED"} if p.id in ("8.6", "8.9", "12.0") else set()   # token counts between multiples of 64 on the fused path: measured there
+        between = {"PAIR_RAGGED", "DITATTN_RAGGED"} if p.id == "12.1" else between       # GB10: no dit_gemm table; measured at buckets 32-736 in steps of 32
+        core = {"ROWATTN_TOKENS"} if p.id == "12.1" else set()                           # GB10: the row-shared core where its lent table serves cd_triatt
+        resln = {"DIT_FLAT_RESLN"} if p.id in ("8.6", "8.9", "12.0", "12.1") else set()   # dit_flat's residual + adaptive LayerNorm kernel: measured there
+        assert differs & {"DIT_FLAT_RESLN"} == resln, (key, differs)
+        masked = {"PAIRFUSE_STREAM_MASKED", "DIT_FLAT_RESLN_MASKED"} if p.id == "8.9" else set()   # OpenFold3's masked transitions on the fused kernels: 2-4 % per seed there
+        assert differs & {"PAIRFUSE_STREAM_MASKED", "DIT_FLAT_RESLN_MASKED"} == masked, (key, differs)
+        assert all(k.startswith("LAUNCH_") for k in differs - mem_unroll - dit - keys - hoist - between - core - resln - masked), (key, differs)   # otherwise an entry only changes how a kernel is launched
+        assert ("ROWATTN_TOKENS" in differs) == bool(core), (key, differs)
         assert ("ATOM_KEYS" in differs) == bool(keys) and ("OF3_HOIST_MAX_TOKENS" in differs) == bool(hoist), (key, differs)
         assert differs & {"PAIR_RAGGED", "DITGEMM_RAGGED", "DITATTN_RAGGED"} == between, (key, differs)
         assert p.settings["UNROLL"] == ("1024:full,mem400:full,*:inner" if mem_unroll else "1024:full,*:inner"), key
@@ -71,11 +78,21 @@ def test_same_levers_on_every_gpu_and_only_launch_settings_differ():
     assert set(gb10.levers) - set(ref.levers) == {"dit_rowshared"} and set(ref.levers) <= set(gb10.levers)
     assert gb10.settings["DIT_MIN_TOKENS"] == "640" and "DIT_MIN_TOKENS" not in ref.settings
     assert gb10.settings["UNROLL"] == "1024:full,mem400:full,*:inner"          # 4299 tokens on the GB10: 4096 runs fully unrolled
+    assert gb10.settings["PAIR_RAGGED"] == gb10.settings["DITATTN_RAGGED"] == "1" and gb10.settings.get("DITGEMM_RAGGED", "0") == "0"
+    # the GB10 between multiples of 64: the 64-wide query block up to 959 tokens (the row-shared core's range), the product's summed
+    # axis at 704 from 608 to 695 tokens, and the row-shared core where the lent table serves cd_triatt (224-384 tokens)
+    assert gb10.settings["LAUNCH_ROWATTN"] == "bq=128,bq1=64,n1=960" and gb10.settings["LAUNCH_TRIMUL_PAD"] == "608-695=704"
+    assert gb10.settings["ROWATTN_TOKENS"] == "224-384"
+    assert not any("ROWATTN_TOKENS" in profiles.resolve(d, B304, {}).settings for k, d in DEV.items() if d.cc != "12.1")
+    assert gb10.settings["LAUNCH_TRANSITION"] == "t=128,num_warps=8,num_stages=1,pl=1"   # the fused pair logits; the 12.0 row-tile steps gave nothing there
     for key in ("4090", "3090ti"):
         dit_from = {"4090": "1024", "3090ti": "512"}                           # 8.9 / 8.6: where dit_rowshared reaches 2 % per seed
         want = dict(ref.settings, UNROLL="1024:full,mem400:full,*:inner", DIT_MIN_TOKENS=dit_from[key], ATOM_KEYS="window")   # the key window read in place
-        if key == "4090":
-            want.update(PAIR_RAGGED="1", DITGEMM_RAGGED="1", DITATTN_RAGGED="1")                 # 8.9 (RTX 4090, RTX 4070 SUPER): buckets between multiples of 64
+        want.update(PAIR_RAGGED="1", DITGEMM_RAGGED="1", DITATTN_RAGGED="1", DIT_FLAT_RESLN="1,1")                     # 8.9 (RTX 4090, RTX 4070 SUPER) and 8.6 (RTX 3090 Ti): buckets between multiples of 64
+        want.update(LAUNCH_TRIMUL="t1=64,w1=8,fsc=4,ft=64,fw=4,fs=1")          # 8.9 and 8.6: the fpf_trimul prologue with its output channels in four chunks
+        if key == "4090":                                                      # 8.9: the pair transition's kernel also writes the single track's pair logits
+            want.update(LAUNCH_TRANSITION="t=128,num_warps=8,num_stages=1,pl=1")
+            want.update(PAIRFUSE_STREAM_MASKED="1", DIT_FLAT_RESLN_MASKED="1")   # 8.9: OpenFold3's masked transitions keep both fused kernels
         assert profiles.resolve(DEV[key], B304, {}).settings == want, key
     # the data-center capabilities with a kit table and compiled kit kernels (9.0 measured on an H100, 8.0 on an A100): the kit's own
     # launch of the transition and triangle-multiplication kernels (an empty setting), dit_rowshared from 1024 tokens (640 on 9.0), the memory-bound plan
@@ -686,3 +703,89 @@ def test_trimul_xla_steps_aside_when_driver_memory_is_short():
     env = {"AF3_FASTER_TRIMUL_XLA_MIN_DRIVER_MIB": "0"}                                           # aarch64 host (GH200): the cubins do not load
     assert profiles.guard_trimul_xla(prof, h100, env, have_mib=5000, machine="aarch64") == "off machine=aarch64"
     assert env["MODEL_OPT_LEVERS_OFF"] == "trimul_xla:native_xla"
+
+
+def test_rowattn_query_block_between_multiples_of_64_and_the_trimul_plane_side(monkeypatch, capsys):
+    """LAUNCH_ROWATTN bq1 / n1: a token count that 64 does not divide takes the query block bq1 up to n1 tokens (NVIDIA GB10, buckets
+    544-736); every other size keeps bq. LAUNCH_TRIMUL_PAD: the length of the summed axis of the cd_trimul row's product per token
+    range."""
+    from af3_faster.extra import config as C
+    from af3_faster.extra import pairfuse as PF
+    monkeypatch.setattr(C, "WARNED", [])
+    for name in ("LAUNCH_ROWATTN", "LAUNCH_TRIMUL_PAD", "ROWATTN_BQ_EXACT"):
+        monkeypatch.delenv("AF3_FASTER_" + name, raising=False)
+    gb10 = profiles.resolve(profiles.Device("NVIDIA GB10", "12.1"), B304, {}).settings
+    assert gb10["LAUNCH_ROWATTN"] == "bq=128,bq1=64,n1=960" and gb10["LAUNCH_TRIMUL_PAD"] == "608-695=704"
+    monkeypatch.setattr(C, "_PROFILE", dict(gb10))
+    assert [PF.rowattn_launch(n) for n in (544, 608, 672, 736, 800, 864, 928)] == [{"bq": 64}] * 7
+    assert [PF.rowattn_launch(n) for n in (512, 576, 640, 704, 768, 1024)] == [{"bq": 128}] * 6      # multiples of 64: the wide block, masked where 128 does not divide
+    assert PF.rowattn_launch(992) == {"bq": 128} and PF.rowattn_launch(1056) == {"bq": 128}         # above n1: the CUDA core serves there, unchanged
+    assert [PF.trimul_pad(n) for n in (576, 607, 608, 640, 672, 695, 696, 704)] == [0, 0, 704, 704, 704, 704, 0, 0]
+    assert PF.rowattn_tokens() == (224, 384)
+    monkeypatch.setenv("AF3_FASTER_ROWATTN_BQ_EXACT", "1")
+    assert PF.rowattn_launch(704) == {} and PF.rowattn_launch(640) == {"bq": 128} and PF.rowattn_launch(672) == {"bq": 64}
+    monkeypatch.delenv("AF3_FASTER_ROWATTN_BQ_EXACT")
+    monkeypatch.setattr(C, "_PROFILE", {"LAUNCH_ROWATTN": "bq=128"})                                  # 12.0: no bq1, one block everywhere
+    assert PF.rowattn_launch(672) == {"bq": 128} and PF.trimul_pad(672) == 0
+    monkeypatch.setattr(C, "_PROFILE", dict(gb10))
+    monkeypatch.setenv("AF3_FASTER_LAUNCH_TRIMUL_PAD", "")                                            # empty: the kit's rule
+    assert PF.trimul_pad(672) == 0
+    monkeypatch.setenv("AF3_FASTER_LAUNCH_TRIMUL_PAD", "576-695=704, 608=720, 700-720=736")          # a range; the first entry that covers the size counts
+    assert [PF.trimul_pad(n) for n in (575, 576, 608, 695, 696, 700, 720, 721)] == [0, 704, 704, 704, 0, 736, 736, 0]
+    for raw in ("672=700", "672=640", "640-700=696", "700-640=704", "672", "a=b"):                    # no multiple of 8, below the plane side (twice), range reversed, no length, no numbers
+        monkeypatch.setenv("AF3_FASTER_LAUNCH_TRIMUL_PAD", raw)
+        assert PF.trimul_pad(672) == 704
+    out = capsys.readouterr().out
+    assert out.count("WARNING") == 6 and "AF3_FASTER_LAUNCH_TRIMUL_PAD='672=700' ignored" in out
+    monkeypatch.delenv("AF3_FASTER_LAUNCH_TRIMUL_PAD")
+    monkeypatch.setattr(C, "_PROFILE", {"LAUNCH_TRIMUL_PAD": "672=700"})
+    with pytest.raises(ValueError, match="LAUNCH_TRIMUL_PAD"):
+        PF.trimul_pad(672)
+
+
+def test_the_trimul_summed_axis_setting_leaves_the_kits_plane_side_alone(monkeypatch):
+    """LAUNCH_TRIMUL_PAD lengthens only the summed axis of the product (rectangular operand planes written by pairfuse's own prologue):
+    the kit's plane-side rule is not replaced, so the epilogue, the output and every other size are the kit's."""
+    pytest.importorskip("haiku")
+    pytest.importorskip("alphafold3.model.network.modules")
+    from af3_faster._core.kernels.pallas.cd_trimul import trimul_pallas as CM
+    from af3_faster.extra import config as C
+    from af3_faster.extra import pairfuse as PF
+    if PF._STATE["installed"]:
+        pytest.skip("pairfuse is installed in this process")
+    kit = CM._pad8
+    monkeypatch.delenv("AF3_FASTER_LAUNCH_TRIMUL_PAD", raising=False)
+    monkeypatch.setattr(C, "_PROFILE", {"LAUNCH_TRIMUL_PAD": "576-695=704"})
+    PF.install()
+    try:
+        assert CM._pad8 is kit and [CM._pad8(n) for n in (672, 670, 100)] == [672, 672, 104]
+        assert callable(CM.triangle_multiplication.prologue_rect)
+        assert PF.trimul_pad(672) == 704 and PF.trimul_pad(696) == 0
+    finally:
+        PF.uninstall()
+    assert CM._pad8 is kit
+
+
+def test_rowattn_tokens_is_a_token_range_and_empty_by_default(monkeypatch, capsys):
+    """ROWATTN_TOKENS: the token range in which the row-shared kernel stands in for the triangle-attention core where the provider
+    serves another row; a malformed value in the environment is ignored with a warning, one in a profile is an error."""
+    from af3_faster.extra import config as C
+    from af3_faster.extra import pairfuse as PF
+    monkeypatch.setattr(C, "WARNED", [])
+    monkeypatch.delenv("AF3_FASTER_ROWATTN_TOKENS", raising=False)
+    monkeypatch.setattr(C, "_PROFILE", {})
+    assert PF.rowattn_tokens() == (0, 0)
+    monkeypatch.setattr(C, "_PROFILE", {"ROWATTN_TOKENS": "224-384"})
+    assert PF.rowattn_tokens() == (224, 384)
+    monkeypatch.setenv("AF3_FASTER_ROWATTN_TOKENS", "")                                               # empty: off
+    assert PF.rowattn_tokens() == (0, 0)
+    monkeypatch.setenv("AF3_FASTER_ROWATTN_TOKENS", "320-320")
+    assert PF.rowattn_tokens() == (320, 320)
+    for raw in ("384", "384-224", "0-384", "a-b"):
+        monkeypatch.setenv("AF3_FASTER_ROWATTN_TOKENS", raw)
+        assert PF.rowattn_tokens() == (224, 384)
+    assert capsys.readouterr().out.count("WARNING") == 4
+    monkeypatch.delenv("AF3_FASTER_ROWATTN_TOKENS")
+    monkeypatch.setattr(C, "_PROFILE", {"ROWATTN_TOKENS": "384"})
+    with pytest.raises(ValueError, match="ROWATTN_TOKENS"):
+        PF.rowattn_tokens()

@@ -31,7 +31,7 @@ def test_entries_are_in_the_profile_table_and_the_lever_is_a_default():
         assert "triattn_rows" in build
     assert table["compute_capability"]["8.0"]["triattn_xla"]["bridge_ahead"] == ["cuda_80"]
     assert table["compute_capability"]["12.0"]["triattn_xla"]["by_cc"]["order"] == ["cuda_80"]
-    assert table["compute_capability"]["12.0"]["triattn_xla"]["by_cc"]["rules"]["cuda_80"]["min_S"] == 256   # slower below (RTX 5090, 64-192 tokens)
+    assert table["compute_capability"]["12.0"]["triattn_xla"]["by_cc"]["rules"]["cuda_80"]["min_S"] == 224   # slower below (RTX 5090, 64-192 tokens)
 
 
 @pytest.mark.parametrize("cc", ["8.0", "12.0"])
@@ -221,16 +221,18 @@ def test_the_8_6_entry_replaces_the_kits_row_table_from_400_tokens_and_restores_
     assert TX.cells()["by_cc"]["8.6"] == kit
 
 
-def test_the_8_9_entry_serves_the_cuda_row_from_400_tokens(monkeypatch, undo):
-    """The 2x128 build: RTX 4090 1.03-1.11x per seed at 512-1280 tokens, RTX 4070 SUPER 1.006-1.03x; the kit's library was slower below 1408."""
+def test_the_8_9_entry_serves_the_cuda_row_from_352_tokens(monkeypatch, undo):
+    """The 2x128 build: RTX 4090 1.03-1.11x per seed at 512-1280 tokens, RTX 4070 SUPER 1.006-1.03x; the kit's library was slower below 1408.
+    From 352 tokens: RTX 4090 1.03x at 352 and 384, RTX 4070 SUPER 1.014x and 1.005x."""
     from af3_faster._core.kernels.triattn_xla import _sm80
     ent = profiles.load()["compute_capability"]["8.9"]["triattn_xla"]
-    assert ent["by_cc"]["order"] == ["cuda_80"] and ent["by_cc"]["rules"]["cuda_80"]["min_S"] == 400
+    assert ent["by_cc"]["order"] == ["cuda_80"] and ent["by_cc"]["rules"]["cuda_80"]["min_S"] == 352
     TR.apply("8.9", ent)
     assert _sm80.cannot_serve("8.9", "bf16", 32, 448, 448, 448, 4, 1, True) is None
     assert TX.select("8.9", "bfloat16", 32, 448)[0] == "cuda_80" and TX.select("8.9", "bfloat16", 32, 1408)[0] == "cuda_80"
+    assert TX.select("8.9", "bfloat16", 32, 352)[0] == "cuda_80" and TX.select("8.9", "bfloat16", 32, 384)[0] == "cuda_80"
     with pytest.raises(TX.Refused):
-        TX.select("8.9", "bfloat16", 32, 384)
+        TX.select("8.9", "bfloat16", 32, 320)
     TR.uninstall()
 
 

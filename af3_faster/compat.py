@@ -93,6 +93,17 @@ def native_has_conditioning_only() -> bool:
         return False
 
 
+def native_precomputes_pair_logits() -> bool:
+    """alphafold3-colabfold 3.1.12 and 3.1.13: the diffusion transformer precomputes its pair logits once per sample (gone again in 3.1.14).
+    Asked of every class beneath the name: once levers are bound over the stock class, the name's own ``__call__`` is theirs."""
+    try:
+        from alphafold3.model.network import diffusion_transformer as DT
+        return any(native_has_param(c.__dict__["__call__"], "precompute_pair_logits")
+                   for c in DT.Transformer.__mro__ if "__call__" in c.__dict__)
+    except Exception:
+        return False
+
+
 def native_sample_has_param(name: str) -> bool:
     try:
         from alphafold3.model.network import diffusion_head as DH

@@ -37,7 +37,7 @@ AF3_FAST_IDENT_RE = re.compile(r"(?<![A-Za-z0-9_])af3_fast(?![A-Za-z0-9_])")
 SKIP_NAMES = {"__pycache__", ".pyc"}
 
 # Package paths that are written in this repository, not generated from the kit: kept across a regeneration.
-HANDWRITTEN = ("card.py", "data_files.py", "runners", "doctor.py", "cli.py", "profiles.py", "gpu_profiles.json", "fullfold.py", "extra", "hook",
+HANDWRITTEN = ("card.py", "data_files.py", "runners", "doctor.py", "cli.py", "profiles.py", "gpu_profiles.json", "fullfold.py", "extra", "hook", "forkargs.py", "setup_cmd.py",
                "_core/kernels/triattn_xla/bin/cuda/sm_100", "_core/kernels/triattn_xla/bin/cuda/sm_120", "_core/kernels/triattn_xla/bin/cuda/sm_120_2x128", "_core/kernels/triattn_xla/bin/cuda/sm_80_2x128",
                "_core/kernels/triattn_xla/bin/launcher/ffi-0.3/aarch64")
 
@@ -231,7 +231,11 @@ Extra levers (af3_faster.extra; one set for every GPU, ``af3-faster profiles`` p
      '    cards.apply_env(cards.detect(cards.index_from(sys.argv)), XLA_DEFAULT)\n    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "true")\n'),
     ('__main__.py',
      '    if argv and argv[0] == "doctor":',
-     '    if not argv or argv[0] in ("-h", "--help", "help"):\n        print(__doc__.strip() + "\\n\\n    af3-faster doctor      is this machine ready, and what is missing\\n"\n              "    af3-faster --helpfull  every flag of AlphaFold 3 itself")\n        return\n    if argv[0] == "doctor":'),
+     '    if not argv or argv[0] in ("-h", "--help", "help"):\n        print(__doc__.strip() + "\\n\\n    af3-faster doctor      is this machine ready, and what is missing\\n"\n'
+     '              "    af3-faster setup       install google-deepmind AlphaFold 3 3.0.4 (after pip install af3-faster[alphafold3])\\n"\n'
+     '              "    af3-faster --helpfull  every flag of AlphaFold 3 itself")\n        return\n'
+     '    if argv[0] == "setup":\n        from af3_faster.setup_cmd import main as setup_main\n        sys.exit(setup_main(argv[1:]))\n'
+     '    if argv[0] == "doctor":'),
     ('__main__.py',
      '    if mode == "fast" or (\n',
      '    from af3_faster import data_files\n    data_files.ensure()\n    gpu = cards.detect(cards.index_from(rest))\n    if gpu and gpu.cc < cards.NATIVE_BELOW:\n        if mode == "fast":\n            print(f"{PREFIX} compute capability {gpu.cc}: no bf16 tensor cores, AlphaFold 3 runs without the fast kernels", flush=True)\n        mode = "off"\n        if not any(t.startswith("--flash_attention_implementation") for t in rest):\n            rest = ["--flash_attention_implementation=xla", *rest]\n    if mode == "fast" or (\n'),
@@ -249,6 +253,33 @@ Extra levers (af3_faster.extra; one set for every GPU, ``af3-faster profiles`` p
      '        with open(os.path.join(PKG_DIR, m["file"]), "rb") as fh:\n            data = fh.read()\n        why = binary_refusal(',
      '        folder, name = os.path.split(m["file"])\n        with zipfile.ZipFile(os.path.join(PKG_DIR, folder + ".zip")) as pack:      # tools/build_vendor.py pack_k2b: one archive per architecture\n            data = pack.read(name)\n        why = binary_refusal('),
     ('_core/kernels/triattn_xla/_k2b.py', 'import os\n', 'import os\nimport zipfile\n'),
+    # HOIST_LOGITS: alphafold3-colabfold 3.1.12 and 3.1.13 precomputed the diffusion transformer's pair logits itself (and its head returns them):
+    # the lever's job is done natively there, and its head wrapper expects the two values of the other releases.
+    ('install.py',
+     '    if lever == "DIFFUSION_HOIST" and compat.native_has_conditioning_only():\n        return "native_pair_atom_cond"\n',
+     '    if lever == "DIFFUSION_HOIST" and compat.native_has_conditioning_only():\n        return "native_pair_atom_cond"\n'
+     '    if lever == "HOIST_LOGITS" and compat.native_precomputes_pair_logits():\n        return "native_pair_logits_precompute"\n'),
+    ('compat.py',
+     'def native_sample_has_param(name: str) -> bool:',
+     'def native_precomputes_pair_logits() -> bool:\n'
+     '    """alphafold3-colabfold 3.1.12 and 3.1.13: the diffusion transformer precomputes its pair logits once per sample (gone again in 3.1.14).\n'
+     '    Asked of every class beneath the name: once levers are bound over the stock class, the name\'s own ``__call__`` is theirs."""\n'
+     '    try:\n'
+     '        from alphafold3.model.network import diffusion_transformer as DT\n'
+     '        return any(native_has_param(c.__dict__["__call__"], "precompute_pair_logits")\n'
+     '                   for c in DT.Transformer.__mro__ if "__call__" in c.__dict__)\n'
+     '    except Exception:\n'
+     '        return False\n'
+     '\n'
+     '\n'
+     'def native_sample_has_param(name: str) -> bool:'),
+    # FlashPairformer failed to import: the tree levers bound before it (TRIMUL_CD, TTR, TRIATT_XLA) still run, and on
+    # alphafold3-colabfold >= 3.1.15 they are called with residual= (af3_faster.forkargs; otherwise wrapped at the end of extra.install()).
+    ('install.py',
+     '        return\n    _install_tree(late=True)\n',
+     '        from af3_faster import forkargs\n'
+     '        forkargs.wrap_installed()                  # the tree levers bound above still have to take newer builds\' layer arguments\n'
+     '        return\n    _install_tree(late=True)\n'),
 )
 
 EXTRA_LICENSES = (
@@ -728,7 +759,7 @@ def drop_model_flag(argv: list[str]) -> list[str]:
 
     init_py = DST_PKG / "__init__.py"
     itext = init_py.read_text(encoding="utf-8")
-    itext = itext.replace('__version__ = "0.1.0"', '__version__ = "0.3.0"')
+    itext = itext.replace('__version__ = "0.1.0"', '__version__ = "0.4.1"')
     init_py.write_text(itext, encoding="utf-8")
 
     sbf = DST_PKG / "levers" / "sampler_bf16.py"

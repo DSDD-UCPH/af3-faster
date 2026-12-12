@@ -88,6 +88,13 @@ def slice_kernel_unsafe(blocks: int, heads: int, tokens: int) -> bool:
 def install() -> bool:
     if _STATE["installed"]:
         return True
+    from af3_faster import PREFIX, compat
+    if compat.native_has_conditioning_only():
+        # The ColabFold tree: its diffusion head hoists its own conditioning, DIFFUSION_HOIST is skipped and the HoistTransformer this
+        # lever extends is never bound. Say so instead of reporting a lever that serves no call.
+        _STATE["skipped"] = "this build's diffusion head hoists its own conditioning (no DIFFUSION_HOIST seam); HOIST_LOGITS serves the token logits"
+        print(f"{PREFIX} EXTRA token_logits_hoist not installed: {_STATE['skipped']}", flush=True)
+        return False
     import haiku as hk
     import jax
     import jax.numpy as jnp

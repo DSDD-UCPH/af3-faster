@@ -48,7 +48,7 @@ def test_settings_parse():
             assert parts[-1][0] == "*", where                                      # a plan ends with a catch-all
         for k, v in st.items():
             if k.startswith("LAUNCH_") and v:
-                assert all(re.fullmatch(r"\w+=\d+", kv) for kv in v.split(",")), (where, k)
+                assert all(re.fullmatch(r"\w+(-\d+)?=\d+", kv) for kv in v.split(",")), (where, k)   # LAUNCH_TRIMUL_PAD: <tokens>[-<tokens>]=<length>
 
 
 def test_a_capability_that_runs_dit_rowshared_says_from_which_size():

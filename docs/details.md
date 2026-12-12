@@ -11,57 +11,112 @@ Orig tree (`alphafold3 3.0.4`), AF3 weights, one synthetic input per token bucke
 | **RTX 5090** | | | | | |
 | native (`--mode off`) | fails | 1.98 | 4.24 | 11.26 | 39.02 |
 | kit levers only (`--no-extra`) | 1.04 | 1.34 | 2.62 | 6.39 | 23.68 |
-| fast mode (default) | 0.47 | 0.65 | 1.41 | 3.76 | 15.11 |
-| fast mode over native |  | 3.04x | 3.00x | 2.99x | 2.58x |
-| fast mode over kit levers only | 2.23x | 2.06x | 1.85x | 1.70x | 1.57x |
+| fast mode (default) | 0.45 | 0.64 | 1.29 | 3.60 | 13.98 |
+| fast mode over native |  | 3.10x | 3.28x | 3.13x | 2.79x |
+| fast mode over kit levers only | 2.33x | 2.10x | 2.03x | 1.77x | 1.69x |
 | **RTX 4090** | | | | | |
 | native (`--mode off`) | fails | 2.74 | 6.41 | 19.56 | 65.91 |
 | kit levers only (`--no-extra`) | 1.31 | 1.78 | 3.25 | 8.86 | 33.12 |
-| fast mode (default) | 0.46 | 0.68 | 1.48 | 4.96 | 20.82 |
-| fast mode over native |  | 4.01x | 4.33x | 3.94x | 3.17x |
-| fast mode over kit levers only | 2.85x | 2.61x | 2.20x | 1.79x | 1.59x |
+| fast mode (default) | 0.46 | 0.68 | 1.44 | 4.58 | 18.07 |
+| fast mode over native |  | 4.01x | 4.46x | 4.28x | 3.65x |
+| fast mode over kit levers only | 2.84x | 2.61x | 2.26x | 1.94x | 1.83x |
 | **RTX 5080** | | | | | |
 | native (`--mode off`) | fails | 3.35 | 7.63 | 22.09 | 73.08 |
 | kit levers only (`--no-extra`) | 1.52 | 2.15 | 4.28 | 12.01 | 43.79 |
-| fast mode (default) | 0.58 | 1.02 | 2.39 | 6.96 | 28.67 |
-| fast mode over native |  | 3.29x | 3.20x | 3.17x | 2.55x |
-| fast mode over kit levers only | 2.65x | 2.11x | 1.79x | 1.73x | 1.53x |
+| fast mode (default) | 0.57 | 1.01 | 2.17 | 6.48 | 26.30 |
+| fast mode over native |  | 3.33x | 3.52x | 3.41x | 2.78x |
+| fast mode over kit levers only | 2.67x | 2.14x | 1.97x | 1.85x | 1.67x |
 | **RTX 4070 Ti SUPER** | | | | | |
 | native (`--mode off`) | fails | 4.59 | 11.11 | 33.15 | 112.48 |
 | kit levers only (`--no-extra`) | 1.80 | 2.69 | 5.64 | 15.09 | 55.70 |
-| fast mode (default) | 0.63 | 1.22 | 2.85 | 9.24 | 37.37 |
-| fast mode over native |  | 3.77x | 3.89x | 3.59x | 3.01x |
-| fast mode over kit levers only | 2.84x | 2.21x | 1.98x | 1.63x | 1.49x |
+| fast mode (default) | 0.63 | 1.18 | 2.79 | 8.80 | 35.04 |
+| fast mode over native |  | 3.88x | 3.98x | 3.77x | 3.21x |
+| fast mode over kit levers only | 2.85x | 2.28x | 2.02x | 1.71x | 1.59x |
 | **RTX 4070 SUPER** | | | | | |
 | native (`--mode off`) | not run | 6.56 | 14.42 | 43.69 | 147.85 |
 | kit levers only (`--no-extra`) | 2.32 | 3.37 | 7.13 | 19.13 | 71.13 |
-| fast mode (default) | 0.80 | 1.44 | 3.39 | 11.20 | 45.68 |
-| fast mode over native |  | 4.56x | 4.25x | 3.90x | 3.24x |
-| fast mode over kit levers only | 2.90x | 2.35x | 2.10x | 1.71x | 1.56x |
+| fast mode (default) | 0.79 | 1.40 | 3.33 | 10.67 | 42.54 |
+| fast mode over native |  | 4.67x | 4.34x | 4.10x | 3.48x |
+| fast mode over kit levers only | 2.95x | 2.40x | 2.14x | 1.79x | 1.67x |
 | **RTX 4070** | | | | | |
 | native (`--mode off`) | not run | 6.76 | 16.17 | 46.39 | 157.09 |
 | kit levers only (`--no-extra`) | 2.44 | 3.83 | 8.12 | 21.30 | 78.65 |
-| fast mode (default) | 0.91 | 1.71 | 4.09 | 13.14 | 53.60 |
-| fast mode over native |  | 3.96x | 3.95x | 3.53x | 2.93x |
-| fast mode over kit levers only | 2.68x | 2.24x | 1.98x | 1.62x | 1.47x |
+| fast mode (default) | 0.90 | 1.67 | 4.02 | 12.52 | 50.26 |
+| fast mode over native |  | 4.05x | 4.03x | 3.71x | 3.13x |
+| fast mode over kit levers only | 2.73x | 2.29x | 2.02x | 1.70x | 1.56x |
 | **RTX 3090 Ti** | | | | | |
 | native (`--mode off`) | fails | 4.73 | 10.31 | 26.91 | 133.78 |
 | kit levers only (`--no-extra`), with this package's 8.6 tile rows | 1.97 | 2.92 | 5.35 | 12.55 | 44.52 |
-| fast mode (default) | 0.71 | 1.26 | 2.79 | 8.26 | 32.14 |
-| fast mode over native |  | 3.76x | 3.70x | 3.26x | 4.16x |
-| fast mode over kit levers only | 2.76x | 2.32x | 1.92x | 1.52x | 1.39x |
+| fast mode (default) | 0.70 | 1.20 | 2.69 | 7.66 | 28.51 |
+| fast mode over native |  | 3.93x | 3.84x | 3.51x | 4.69x |
+| fast mode over kit levers only | 2.83x | 2.43x | 1.99x | 1.64x | 1.56x |
 | **NVIDIA GB10** | | | | | |
 | native (`--mode off`) | fails | 11.66 | 28.11 | 77.13 | 249.46 |
 | kit levers only (`--no-extra`), on the 12.0 tile table | 4.32 | 6.76 | 14.71 | 38.40 | 133.15 |
-| fast mode (default) | 1.14 | 2.11 | 6.55 | 18.96 | 68.54 |
-| fast mode over native |  | 5.53x | 4.29x | 4.07x | 3.64x |
-| fast mode over kit levers only | 3.85x | 3.20x | 2.28x | 2.03x | 1.95x |
+| fast mode (default) | 1.17 | 2.20 | 6.16 | 18.80 | 66.76 |
+| fast mode over native |  | 5.30x | 4.56x | 4.10x | 3.74x |
+| fast mode over kit levers only | 3.70x | 3.07x | 2.39x | 2.04x | 1.99x |
 
 On the RTX 3090 Ti the kit levers alone, on the kit's safe tile rows, take 14.95 s at 512 and 61.48 s at 1024 tokens: the 8.6 tile rows of this package give 1.19x and 1.39x there (see [Tile tables per compute capability](#tile-tables-per-compute-capability)).
 
 Native fails in the 64-token bucket on these cards: tokamax's triangle-multiplication kernel asks for more shared memory than they have (`Shared memory size limit exceeded: requested 110592, available: 101376`). Fast mode caps that kernel's tile (`extra/smem_fix.py`).
 
 On 25 to 30 real inputs per card (128 tokens up to the card's largest bucket) fast mode is 1.51x to 2.01x faster than the kit levers alone, depending on the card; see [Output: within seed-to-seed spread](#output-within-seed-to-seed-spread).
+
+### OpenFold3 weights, per seed
+
+ColabFold tree (`alphafold3-colabfold 3.1.7`), OpenFold3 weights through the fullFold CLI, the same synthetic inputs, 5 diffusion samples, 3 seeds; the time is the last seed. Seconds per seed:
+
+| | 64 | 128 | 256 | 512 | 1024 |
+|---|---|---|---|---|---|
+| **RTX 5090** | | | | | |
+| native (`--mode off`) | 1.43 | 2.02 | 4.29 | 12.08 | 42.91 |
+| kit levers only (`--no-extra`) | 1.12 | 1.41 | 2.91 | 7.58 | 28.13 |
+| fast mode (default) | 0.47 | 0.66 | 1.34 | 3.69 | 14.19 |
+| fast mode over native | 3.07x | 3.09x | 3.20x | 3.28x | 3.02x |
+| fast mode over kit levers only | 2.40x | 2.16x | 2.17x | 2.06x | 1.98x |
+| **RTX 4090** | | | | | |
+| native (`--mode off`) | 2.03 | 2.81 | 6.43 | 22.00 | 75.51 |
+| kit levers only (`--no-extra`) | 1.41 | 1.88 | 3.74 | 11.06 | 41.31 |
+| fast mode (default) | 0.50 | 0.71 | 1.49 | 4.68 | 18.51 |
+| fast mode over native | 4.05x | 3.98x | 4.33x | 4.70x | 4.08x |
+| fast mode over kit levers only | 2.81x | 2.65x | 2.52x | 2.37x | 2.23x |
+| **RTX 5080** | | | | | |
+| native (`--mode off`) | 2.35 | 3.63 | 7.77 | 23.63 | 80.06 |
+| kit levers only (`--no-extra`) | 1.70 | 2.27 | 4.80 | 14.13 | 51.69 |
+| fast mode (default) | 0.62 | 1.04 | 2.25 | 6.65 | 26.45 |
+| fast mode over native | 3.77x | 3.49x | 3.45x | 3.55x | 3.03x |
+| fast mode over kit levers only | 2.73x | 2.18x | 2.13x | 2.12x | 1.95x |
+| **RTX 4070 Ti SUPER** | | | | | |
+| native (`--mode off`) | 3.06 | 4.93 | 11.19 | 35.43 | 122.96 |
+| kit levers only (`--no-extra`) | 1.97 | 3.00 | 6.49 | 18.15 | 67.39 |
+| fast mode (default) | 0.68 | 1.21 | 2.85 | 8.95 | 35.48 |
+| fast mode over native | 4.53x | 4.07x | 3.92x | 3.96x | 3.47x |
+| fast mode over kit levers only | 2.91x | 2.48x | 2.27x | 2.03x | 1.90x |
+| **RTX 4070 SUPER** | | | | | |
+| native (`--mode off`) | 3.76 | 6.28 | 14.72 | 46.77 | 160.54 |
+| kit levers only (`--no-extra`) | 2.59 | 3.83 | 8.24 | 23.50 | 86.94 |
+| fast mode (default) | 0.98 | 1.45 | 3.38 | 10.77 | 43.09 |
+| fast mode over native | 3.83x | 4.33x | 4.36x | 4.34x | 3.73x |
+| fast mode over kit levers only | 2.64x | 2.64x | 2.44x | 2.18x | 2.02x |
+| **RTX 4070** | | | | | |
+| native (`--mode off`) | 4.31 | 7.00 | 16.68 | 49.55 | 169.38 |
+| kit levers only (`--no-extra`) | 2.69 | 4.32 | 9.18 | 25.57 | 94.00 |
+| fast mode (default) | 1.08 | 1.72 | 4.10 | 12.65 | 50.57 |
+| fast mode over native | 4.00x | 4.07x | 4.07x | 3.92x | 3.35x |
+| fast mode over kit levers only | 2.50x | 2.51x | 2.24x | 2.02x | 1.86x |
+| **RTX 3090 Ti** | | | | | |
+| native (`--mode off`) | 3.23 | 5.01 | 10.53 | 29.23 | 139.75 |
+| kit levers only (`--no-extra`) | 2.09 | 3.28 | 5.99 | 14.64 | 52.29 |
+| fast mode (default) | 0.79 | 1.28 | 2.81 | 7.79 | 28.97 |
+| fast mode over native | 4.11x | 3.92x | 3.75x | 3.75x | 4.82x |
+| fast mode over kit levers only | 2.65x | 2.56x | 2.13x | 1.88x | 1.81x |
+| **NVIDIA GB10** | | | | | |
+| native (`--mode off`) | 7.55 | 12.51 | 30.02 | 85.44 | 280.02 |
+| kit levers only (`--no-extra`), on the 12.0 tile table | 4.67 | 7.50 | 17.56 | 46.47 | 175.21 |
+| fast mode (default) | 1.34 | 2.37 | 6.40 | 19.00 | 66.81 |
+| fast mode over native | 5.63x | 5.28x | 4.69x | 4.50x | 4.19x |
+| fast mode over kit levers only | 3.48x | 3.17x | 2.74x | 2.45x | 2.62x |
 
 ### Above 1024 tokens
 
@@ -71,28 +126,28 @@ One synthetic input of 1536 and of 2048 tokens, 3 seeds, mean of the two seeds a
 |---|---|---|
 | **RTX 5090** | | |
 | kit levers only (`--no-extra`) | 58.81 | 109.54 |
-| fast mode (default) | 37.89 | 76.22 |
-| fast mode over kit levers only | 1.55x | 1.44x |
+| fast mode (default) | 34.88 | 69.91 |
+| fast mode over kit levers only | 1.69x | 1.57x |
 | **RTX 4090** | | |
 | kit levers only (`--no-extra`) | 87.26 | 162.80 |
-| fast mode (default) | 52.19 | 112.34 |
-| fast mode over kit levers only | 1.67x | 1.45x |
+| fast mode (default) | 46.87 | 100.56 |
+| fast mode over kit levers only | 1.86x | 1.62x |
 | **RTX 5080** | | |
 | kit levers only (`--no-extra`) | 109.08 |  |
-| fast mode (default) | 70.69 |  |
-| fast mode over kit levers only | 1.54x |  |
+| fast mode (default) | 65.03 |  |
+| fast mode over kit levers only | 1.68x |  |
 | **RTX 4070 Ti SUPER** | | |
 | kit levers only (`--no-extra`) | 134.36 |  |
-| fast mode (default) | 96.14 |  |
-| fast mode over kit levers only | 1.40x |  |
+| fast mode (default) | 89.58 |  |
+| fast mode over kit levers only | 1.50x |  |
 | **RTX 3090 Ti** | | |
 | kit levers only (`--no-extra`), with this package's 8.6 tile rows | 112.13 | 222.85 |
-| fast mode (default) | 76.11 | 156.87 |
-| fast mode over kit levers only | 1.47x | 1.42x |
+| fast mode (default) | 72.25 | 151.23 |
+| fast mode over kit levers only | 1.55x | 1.47x |
 | **NVIDIA GB10** | | |
 | kit levers only (`--no-extra`), on the 12.0 tile table | 306.43 | 556.10 |
-| fast mode (default) | 159.75 | 324.31 |
-| fast mode over kit levers only | 1.92x | 1.71x |
+| fast mode (default) | 155.46 | 303.93 |
+| fast mode over kit levers only | 1.97x | 1.83x |
 
 On the RTX 3090 Ti the kit levers alone, on the kit's safe tile rows, take 163.32 s at 1536 and 347.73 s at 2048 tokens: the 8.6 tile rows give 1.47x and 1.56x there. The kit has no tile table for the GB10's compute capability (12.1) and refuses to run there; the 12.1 entry lends it the 12.0 table.
 
@@ -441,14 +496,19 @@ Three settings let these kernels work on a short last tile instead:
   residual folded in (RTX 4090, 1068 tokens in a 1072-token bucket: 24.8 s per seed padded, 23.3 s on the flat tiles, 22.9 s in the
   1088-token bucket). On 12.0 the triangle multiplication is the `cd_trimul` row, whose tiles are flat already.
 * `DITGEMM_RAGGED=1`: the products of `dit_gemm` keep their 64-row tile where 64 does not divide the rows, and the last row tile is
-  masked.
+  masked. A tile table that lists `"rows": "keep"` (8.9, the 128-SM table; 8.6, the 84-SM table) goes one step further: its row tiles are not halved at
+  all, so a 128-row tile serves 1120 rows (224 tokens at 5 samples) with a masked last tile where a halved 64-row tile served them
+  before. This also holds at a multiple of 64 tokens that 128 rows do not divide (192, 320, 448 tokens at 5 samples). RTX 4090:
+  1.02-1.06x per seed from 192 to 480 tokens, the same output. RTX 3090 Ti: 1.01-1.03x.
 * `DITATTN_RAGGED=1`: `dit_rowshared` serves a token count its query or key block does not divide, with the short last block masked,
   as the same kernel does for the triangle attention. It matters from the token count on at which that kernel serves the diffusion
-  attention (`DIT_MIN_TOKENS`: 1280 on 12.0, 1024 on 8.9).
+  attention (`DIT_MIN_TOKENS`: 1280 on 12.0, 1024 on 8.9, 512 on 8.6, 640 on 12.1).
 
 At a multiple of 64 none of them changes anything: a control input of 192 tokens on all four cards below, and one of 1216 tokens on all
-but the RTX 4070 SUPER, gives the same output bit for bit and the same time with the settings on and off. The 12.0 and 8.9 entries switch all three on; the other capabilities keep
-`0` until a card of theirs has been measured.
+but the RTX 4070 SUPER, gives the same output bit for bit and the same time with the settings on and off. The 12.0, 8.9 and 8.6 entries switch all three on. The 12.1 entry
+switches `PAIR_RAGGED` and `DITATTN_RAGGED` on: it has no `dit_gemm` table, and `dit_rowshared` starts at 640 tokens there, so
+`DITATTN_RAGGED` acts from the 672-token bucket on the NVIDIA GB10. The other capabilities keep `0` until a card of theirs has been
+measured.
 
 Real inputs with their own alignments, 2 seeds x 5 samples, AlphaFold 3 weights. Each input at its default bucket and
 at the next multiple of 32 or 16 above its token count ("pair": one input at one such bucket); the speed-up is that of the listed
@@ -506,6 +566,166 @@ with the first two settings and with all three:
 
 The output with the third setting on is 0.04-0.16 A from the output with it off. At the other end, a 40-token input runs in 0.45 s per
 seed at 48 tokens against 0.47 s at 64 on the RTX 5090, and a 70-token one in 0.50 s at 80 against 0.65 s at 128.
+
+RTX 3090 Ti (8.6), buckets in steps of 32 up to 512 tokens, 4 seeds x 5 samples, seconds per seed in the next multiple of 64, in the
+listed bucket with the three settings off, and with the 8.6 entry (the three settings, the kept row tile of its `dit_gemm` table and
+that table's own tiles for up to 160 rows):
+
+| Input | Tokens | Next multiple of 64 | Listed bucket, settings off | 8.6 entry | Over settings off | Over the next multiple of 64 | Mean pLDDT off / on |
+|---|---|---|---|---|---|---|---|
+| `glucagon` | 29 | 64: 0.707 | 32: 0.611 | 0.551 | **1.11x** | **1.28x** | 83.6 / 83.6 |
+| `ubiquitin` | 76 | 128: 1.244 | 96: 1.210 | 1.011 | **1.20x** | **1.23x** | 89.7 / 89.7 |
+| `hbb` | 147 | 192: 2.116 | 160: 2.095 | 1.684 | **1.24x** | **1.26x** | 87.7 / 87.4 |
+| `kras` | 189 | 256: 2.868 | 224: 3.188 | 2.507 | **1.27x** | **1.14x** | 84.1 / 84.0 |
+| `ywhaz` | 245 | 320: 4.192 | 288: 4.852 | 3.608 | **1.34x** | **1.16x** | 92.5 / 92.4 |
+| `gapdh` | 335 | 384: 5.457 | 352: 6.567 | 4.759 | **1.38x** | **1.15x** | 97.2 / 97.2 |
+| `tp53` | 393 | 448: 6.914 | 416: 8.593 | 6.135 | **1.40x** | **1.13x** | 68.2 / 68.4 |
+| `akt1` | 480 | 512: 8.161 | 480: 10.727 | 7.648 | **1.40x** | **1.07x** | 78.1 / 78.1 |
+
+With the settings off every bucket from 224 tokens was slower on this card than the next multiple of 64; with the entry each is
+faster than both (geometric mean 1.29x over the settings off, 1.17x over the next multiple of 64). The C-alpha deviation from the next
+multiple of 64 is 0.01-0.11 A where two seeds differ by 0.15-2.7 A (`tp53`: 2.0 A against 23.6 A). At a multiple of 64 the three
+settings change nothing (`bpti` at 64 and `ins` at 128 tokens: the same time, bit-identical output); the kept row tile gives
+1.01-1.03x per seed at 192, 320 and 448 tokens, where 128 does not divide the rows at 5 samples, and the tiles for up to 160 rows give
+1.07x at 32 tokens. Tried and not taken on this card: the CUDA core row from 352 tokens (1.024x at 352 but 1.016x at 384), table tiles
+for up to 480 rows (1.011x at 96 tokens) and the pair-transition tile steps of the 12.0 entry (1.00x).
+
+Above 512 tokens on the same card, to see where the gain ends. The times at multiples of 64 predicted 1.08-1.12x at 544, 1.065x at
+1056, 1.048x at 1568, 1.040x at 2016 and 1.036x at 2272 tokens if a bucket in between costs nothing extra, so the top of the card's
+range was measured first and the rest only where needed. Synthetic inputs, seconds per seed in the listed bucket and for the same input
+in the next multiple of 64 (5 seeds at 544 and 800, 3 above):
+
+| Tokens | Listed bucket | Next multiple of 64 | Over the next multiple of 64 |
+|---|---|---|---|
+| 544 | 9.20 | 576: 9.95 | **1.082x** |
+| 800 | 18.59 | 832: 19.82 | **1.066x** |
+| 1056 | 32.36 | 1088: 34.43 | **1.064x** |
+| 1568 | 78.60 | 1600: 81.66 | **1.039x** |
+| 1824 | 114.29 | 1856: 117.09 | **1.024x** |
+| 2016 | 150.75 / 150.32 | 2048: 153.64 / 153.62 | **1.019x / 1.022x** (two passes) |
+| 2272 | 203.85 | 2304: 211.34 | **1.037x** |
+| 2336 | 222.53 | 2368: 227.55 | **1.023x** |
+
+No bucket is slower than the next multiple of 64, up to the card's last bucket. The gain is 4-8 % up to about 1600 tokens; from about
+1800 tokens it is 2-4 % and depends on the size (at the 2 % line at 2016). Buckets between those listed were not measured.
+
+NVIDIA GB10 (12.1), buckets in steps of 32 up to 512 tokens, 3 seeds x 5 samples, seconds per seed in the next multiple of 64, in
+the listed bucket without the setting, and with it (run with all three settings; `PAIR_RAGGED` alone gives the same times on this
+card: 5.79 against 5.81 s at 224 tokens, 17.71 against 17.66 s at 480):
+
+| Input | Tokens | Next multiple of 64 | Listed bucket, setting off | Setting on | Over setting off | Over the next multiple of 64 | Mean pLDDT off / on |
+|---|---|---|---|---|---|---|---|
+| `glucagon` | 29 | 64: 1.16 | 32: 0.89 | 0.89 | **1.00x** | **1.31x** | 83.6 / 83.6 |
+| `ubiquitin` | 76 | 128: 2.20 | 96: 1.69 | 1.61 | **1.05x** | **1.37x** | 89.8 / 89.8 |
+| `hbb` | 147 | 192: 4.17 | 160: 3.59 | 3.18 | **1.13x** | **1.31x** | 86.9 / 86.9 |
+| `kras` | 189 | 256: 7.19 | 224: 6.61 | 6.05 | **1.09x** | **1.19x** | 84.0 / 84.0 |
+| `ywhaz` | 245 | 320: 10.28 | 288: 9.96 | 8.75 | **1.14x** | **1.17x** | 92.4 / 92.4 |
+| `gapdh` | 335 | 384: 14.18 | 352: 14.11 | 12.22 | **1.15x** | **1.16x** | 97.2 / 97.2 |
+| `tp53` | 393 | 448: 16.30 | 416: 19.07 | 14.58 | **1.31x** | **1.12x** | 68.3 / 68.3 |
+| `akt1` | 480 | 512: 19.98 | 480: 24.43 | 18.23 | **1.34x** | **1.10x** | 78.0 / 78.0 |
+
+Without the setting a 416- or 480-token bucket was slower on this card than the next multiple of 64; with it every bucket from 96
+tokens is faster than both (geometric mean 1.15x over the setting off, 1.21x over the next multiple of 64). `kras` and `ywhaz` fit
+a multiple of 64 of their own (192 and 256 tokens) and are padded here to fill the 224- and 288-token buckets. The C-alpha deviation
+between setting off and on is 0.01-0.11 A where two seeds differ by 0.13-2.7 A (`tp53`: 1.0 A against 23.5 A).
+
+From 224 to 384 tokens the 12.1 entry has since taken the row-shared triangle-attention core (`ROWATTN_TOKENS=224-384`) in place of the
+`cd_triatt` row that the lent 12.0 table serves at those sizes, at the multiples of 64 in that range as well. Real inputs, 3 seeds x
+5 samples, seconds per seed with the entry before and with the row-shared core, and the same input in the next multiple of 64 (with the
+row-shared core too):
+
+| Input | Tokens | Bucket | Entry before | Row-shared core | Speed-up | Next multiple of 64 | Over the next multiple of 64 | Mean pLDDT before / with |
+|---|---|---|---|---|---|---|---|---|
+| `kras` | 189 | 224 | 6.00 | 5.48 | **1.10x** | 256: 6.47 | **1.18x** | 84.0 / 83.9 |
+| `ywhaz` | 245 | 288 | 8.70 | 7.72 | **1.13x** | 320: 9.10 | **1.18x** | 92.4 / 92.4 |
+| `gapdh` | 335 | 352 | 12.25 | 10.70 | **1.15x** | 384: 12.30 | **1.15x** | 97.2 / 97.2 |
+| `kras` | 189 | 256 | 7.23 | 6.47 | **1.12x** | - | - | 84.0 / 84.0 |
+| `ywhaz` | 245 | 320 | 10.29 | 9.10 | **1.13x** | - | - | 92.4 / 92.4 |
+| `cdk2` | 298 | 320 | 10.34 | 9.13 | **1.13x** | - | - | 89.1 / 89.1 |
+| `gapdh` | 335 | 384 | 14.09 | 12.30 | **1.15x** | - | - | 97.2 / 97.2 |
+| `actb` | 375 | 384 | 14.24 | 12.31 | **1.16x** | - | - | 91.7 / 91.7 |
+
+The other kernel sums in another order: the C-alpha deviation from the entry before is 0.02-0.05 A where two seeds differ by
+0.13-1.4 A. Outside the range the row-shared core does not pay on this card: at 160 and 192 tokens it is level with tokamax (1.00x,
+0.99x), and from 416 to 480 tokens it is slower than what serves there (0.87-0.94x). Forced at 416 and 480 tokens with 4 rows per
+program and the 64-wide block it exhausted the host's unified memory (memory fraction 0.75), so do not widen the range on this card
+without watching the host's free memory.
+
+The same card between 512 and 768 tokens (buckets 544, 608, 672 and 736), where two more things had to change before a bucket in
+between paid. With `PAIR_RAGGED` and `DITATTN_RAGGED` alone these buckets were 1.33-1.40x faster than with the settings off but only
+level with the next multiple of 64 (1.06x at 544, 1.01x at 608, 0.93x at 672, 1.00x at 736 tokens). A kernel profile of the 608- and
+672-token buckets against 640 and 704 showed two kernels that were slower in the smaller bucket:
+
+* the row-shared triangle-attention core with its 128-wide query block (`LAUNCH_ROWATTN bq=128`): 3.87 ms per call at 608 and 7.14 ms
+  at 672 tokens against 3.12 ms at 640 and 5.28 ms at 704. The 12.1 entry now takes the 64-wide block at a token count that 64 does
+  not divide, wherever that core serves (up to 959 tokens, `bq1=64,n1=960`): 1.02x per seed at 544 and 608, 1.10-1.11x at 672 and
+  736, 1.07-1.08x at 800, 864 and 928 tokens, the same output bit for bit. A 32-wide block is slower (0.95-1.01x), and the CUDA core with its masked last tile gives the same times as the
+  64-wide block, so the launch number of the kernel in use is taken. Multiples of 64 keep the 128-wide block;
+* the batched product of the triangle multiplication, which goes to the card's BLAS: 3.51 ms per call at 672 tokens against 1.91 ms
+  at 704, where the library takes another routine (2.32 ms at 608, 2.68 ms at 640). `LAUNCH_TRIMUL_PAD=608-695=704` writes the two
+  operand planes of the product with their summed axis zero-padded to 704 from 608 to 695 tokens; the result keeps its size, so
+  only that axis grows. Per seed: 32.85 -> 31.32 s at the 672-token bucket (1.05x), 1.03x at 608 and 1.03-1.04x at 640 tokens (a
+  multiple of 64), in both passes and on real inputs, the same output bit for bit. At 576 tokens it gives 1.02x on synthetic inputs
+  but 1.019-1.025x on four real ones, and 1.018-1.020x at 544, so the range starts at 608; it ends at 695 because the library takes
+  the faster routine by itself from a summed axis of 696.
+
+Real inputs, 3 seeds x 5 samples, seconds per seed in the next multiple of 64, in the listed bucket with the three settings off, and
+with the 12.1 entry as it is now:
+
+| Input | Tokens | Next multiple of 64 | Listed bucket, settings off | 12.1 entry | Over settings off | Over the next multiple of 64 | Mean pLDDT off / on |
+|---|---|---|---|---|---|---|---|
+| `ywhaz_x2` | 490 | 576: 25.19 | 544: 31.72 | 23.20 | **1.37x** | **1.09x** | 90.1 / 90.1 |
+| `hb_tetramer` | 578 | 640: 28.75 | 608: 39.51 | 28.06 | **1.41x** | **1.02x** | 90.4 / 90.2 |
+| `hspa8` | 646 | 704: 35.05 | 672: 49.84 | 32.23 | **1.55x** | **1.09x** | 85.4 / 85.3 |
+| `gapdh_x2` | 670 | 704: 35.08 | 672: 49.87 | 32.23 | **1.55x** | **1.09x** | 93.5 / 93.5 |
+| `cdk2_ccna2` | 730 | 768: 41.07 | 736: 56.49 | 37.43 | **1.51x** | **1.10x** | 77.5 / 77.5 |
+| `hsp90aa1` | 732 | 768: 40.96 | 736: 56.51 | 37.42 | **1.51x** | **1.09x** | 77.3 / 77.3 |
+
+Geometric mean 1.08x over the next multiple of 64 (0.99x before the two changes). `ywhaz_x2` fits the 512-token bucket and is padded
+here to fill the 544-token one. The C-alpha deviation from the next multiple of 64 is 0.01-0.57 A where two seeds differ by
+0.33-21.3 A.
+
+Above 768 tokens on the same card, to see where the gain ends. Synthetic inputs, 3 seeds, seconds per seed in the listed bucket and
+for the same input in the next multiple of 64:
+
+| Tokens | Listed bucket | Next multiple of 64 | Over the next multiple of 64 |
+|---|---|---|---|
+| 800 | 42.91 | 832: 46.63 | **1.087x** |
+| 864 | 50.23 | 896: 53.33 | **1.062x** |
+| 928 | 57.54 | 960: 60.07 | **1.044x** |
+| 992 | 65.54 | 1024: 68.46 | **1.045x** |
+| 1056 | 73.46 | 1088: 78.25 | **1.065x** |
+| 1120 | 82.36 | 1152: 86.49 | **1.050x** |
+| 1184 | 92.08 | 1216: 96.28 | **1.046x** |
+| 1248 | 102.90 | 1280: 107.57 | **1.045x** |
+| 1312 | 112.94 | 1344: 118.28 | **1.047x** |
+| 1376 | 123.34 | 1408: 128.39 | **1.041x** |
+| 1440 | 140.25 | 1472: 144.91 | **1.033x** |
+| 1504 | 153.23 | 1536: 158.96 | **1.037x** |
+| 1760 | 219.76 | 1792: 224.75 | **1.023x** |
+| 2016 | 304.92 | 2048: 315.45 | **1.035x** |
+| 2272 | 425.80 | 2304: 435.55 | **1.023x** |
+| 2528 | 534.48 | 2560: 545.35 | **1.020x** |
+| 4064 | 1867.78 | 4096: 2022.35 | **1.083x** |
+
+No bucket is slower than the next multiple of 64. The gain follows the tokens saved (32 of N, about the squared token ratio) and
+shrinks with the size: 6-9 % at 800 and 864, 4-5 % from 928 to 1376, 2-4 % above, down to 2 % at 2528 tokens. It does not end at a
+kernel boundary. Above 1504 tokens every fourth bucket was measured, and 4064 against 4096 with 2 seeds (one steady seed each):
+there the bucket is 1.08x faster, more than the saved tokens alone explain (1.02x), so the 4096 bucket itself is a slow size on this
+card. A ladder in steps of 32 therefore pays on the NVIDIA GB10 at every size measured, up to 4096 tokens. Real inputs, 3 seeds x
+5 samples:
+
+| Input | Tokens | Next multiple of 64 | Listed bucket | Over the next multiple of 64 | Mean pLDDT next / listed |
+|---|---|---|---|---|---|
+| `app` | 770 | 832: 47.51 | 800: 44.02 | **1.08x** | 59.8 / 59.8 |
+| `kras_raf1` | 837 | 896: 54.60 | 864: 51.17 | **1.07x** | 62.5 / 62.5 |
+| `ar` | 920 | 960: 61.04 | 928: 58.47 | **1.04x** | 51.1 / 51.2 |
+| `pik3ca` | 1068 | 1152: 86.58 | 1120: 83.18 | **1.04x** | 86.7 / 86.7 |
+| `hspa8_x2` | 1292 | 1344: 120.50 | 1312: 114.82 | **1.05x** | 80.5 / 80.5 |
+| `gapdh_x6` | 2010 | 2048: 318.76 | 2016: 308.24 | **1.03x** | 87.9 / 87.9 |
+
+The C-alpha deviation from the next multiple of 64 is 0.04-0.09 A on `pik3ca`, `hspa8_x2` and `gapdh_x6` (2.6-29 A between seeds)
+and 1.9-4.4 A on the three low-confidence inputs, whose seeds differ by 26-39 A.
 
 OpenFold3 weights, six inputs of 147-920 tokens through fullFold with `--buckets 160,336,400,592,736,928`: 1.04-1.11x per seed on the
 RTX 5090 (geometric mean 1.07x) and 1.06-1.19x on the RTX 4090 (1.13x), the CA deviation from fullFold's own buckets 0.03 A in the
@@ -693,8 +913,8 @@ The kit's CUDA row `cuda_80` (mma.sync, `ldmatrix`, `cp.async`) is also used on 
 |---------------------------|------------------------------|----------|---------|
 | A100 (8.0) | 1.75-2.3x at 512-2048 tokens | 1.035x at 512, 1.10x at 1024, 1.24x at 2048 | on |
 | RTX 3090 Ti (8.6), af3-faster's 2 x 128 build of the kernel as sm_80 code (`bin/cuda/sm_80_2x128`): two independent CTAs of 2 pair rows x 128 queries per SM, row sums by arithmetic, the pair bias streamed as bf16 | 1.12-1.37x at 384-2048 tokens (1.18x at 512, 1.35x at 1024; the kit's library: 0.83x at 512, 0.97x at 1024, 1.27x at 1536) | 1.026x at 512, 1.053x at 768, 1.086x at 1024, 1.109x at 1280, 1.018x at 1536 against the kit's library from 1280 tokens (AlphaFold 3 weights, 3 seeds, off / on run twice) | on from 400 tokens |
-| RTX 4090, 4070 Ti SUPER, 4070 SUPER (8.9), the same 2 x 128 build as 8.6 (`bin/cuda/sm_80_2x128`) | RTX 4090 1.04-1.31x at 384-2048 tokens (1.18x at 512, 1.28x at 1024); RTX 4070 Ti SUPER 1.07-1.19x at 384-1536 | RTX 4090 1.032x at 512, 1.060x at 768, 1.092x at 1024, 1.111x at 1280 (OpenFold3 weights 1.028 / 1.053 / 1.082 / 1.098x); RTX 4070 SUPER 1.006x at 512, 1.015x at 768, 1.022x at 1024, 1.032x at 1280; 25 real inputs on the RTX 4090 1.00-1.24x | on from 400 tokens |
-| RTX 5090 (12.0), af3-faster's build of the kernel for this card (`bin/cuda/sm_120_2x128`, `tools/build_triattn_variant.py`): two independent CTAs of 2 pair rows x 128 queries per SM, row sums by arithmetic, the pair bias streamed as bf16, the ring refill issued inside the second phase | 1.07-1.17x at 384-2048 tokens over the row-shared core with the 128-wide query block (1.08x at 512, 1.15x at 1024, 1.22x at 1536) | AlphaFold 3 weights 1.01x at 512, 1.020x at 768, 1.033x at 1024, 1.042x at 1536, 1.052x at 2048; OpenFold3 weights 1.02x at 768, 1.034x at 1024, 1.035x at 1536, 1.052x at 2048 (3 seeds, off / on run twice); 25 real inputs: no input further from the default than its own seeds are from each other; from 256 instead of 400 tokens: 1.05x at 256, 1.07x at 320, 1.115x at 384 with either model's weights, 0.96-0.98x at 64-192 (hence 256), nine real inputs of 128-384 tokens within their seed spread | on from 256 tokens |
+| RTX 4090, 4070 Ti SUPER, 4070 SUPER (8.9), the same 2 x 128 build as 8.6 (`bin/cuda/sm_80_2x128`) | RTX 4090 1.04-1.31x at 384-2048 tokens (1.18x at 512, 1.28x at 1024); RTX 4070 Ti SUPER 1.07-1.19x at 384-1536 | RTX 4090 1.032x at 512, 1.060x at 768, 1.092x at 1024, 1.111x at 1280 (OpenFold3 weights 1.028 / 1.053 / 1.082 / 1.098x); RTX 4070 SUPER 1.006x at 512, 1.015x at 768, 1.022x at 1024, 1.032x at 1280; 25 real inputs on the RTX 4090 1.00-1.24x; from 352 instead of 400 tokens: RTX 4090 1.030x at 352 and 1.027x at 384, RTX 4070 SUPER 1.014x at 352 and 1.005x at 384 | on from 352 tokens |
+| RTX 5090 (12.0), af3-faster's build of the kernel for this card (`bin/cuda/sm_120_2x128`, `tools/build_triattn_variant.py`): two independent CTAs of 2 pair rows x 128 queries per SM, row sums by arithmetic, the pair bias streamed as bf16, the ring refill issued inside the second phase | 1.07-1.17x at 384-2048 tokens over the row-shared core with the 128-wide query block (1.08x at 512, 1.15x at 1024, 1.22x at 1536) | AlphaFold 3 weights 1.01x at 512, 1.020x at 768, 1.033x at 1024, 1.042x at 1536, 1.052x at 2048; OpenFold3 weights 1.02x at 768, 1.034x at 1024, 1.035x at 1536, 1.052x at 2048 (3 seeds, off / on run twice); 25 real inputs: no input further from the default than its own seeds are from each other; from 256 instead of 400 tokens: 1.05x at 256, 1.07x at 320, 1.115x at 384 with either model's weights, 0.96-0.98x at 64-192, nine real inputs of 128-384 tokens within their seed spread; from 224 instead of 256 tokens: 1.035x at 224, three real inputs in the 224-token bucket 1.05-1.07x within their seed spread | on from 224 tokens |
 | NVIDIA GB10 (12.1), the sm_120 kernel built for aarch64 (`bin/cuda/sm_120/aarch64`, with an aarch64 launcher) | not measured | 1.00x at 1024, 1.014x at 2048, 1.04x at 2304, 1.09x at 2560, 1.06-1.10x at 3072, 1.19x at 4096 tokens; 1.02-1.055x at 960-1856 tokens that 128 does not divide; nothing at 448-512 | on from 960 tokens |
 
 The B200 (10.0) has two CUDA rows, both this package's sm_100 builds of the kit's kernels (`bin/cuda/sm_100`): `cuda_sm90a` first (the kit's sm_90a kernel with the TMA ring, which uses no `wgmma` and so compiles for compute_100) and `cuda_80` behind it. Numbers are in [Compute capability 10.0: B200](#compute-capability-100-b200).
@@ -880,8 +1100,8 @@ A B200 is not twice an H100 for this model. The native build is 1.28-1.78x faste
 The lever set is the same on every card except compute capability 8.0, 8.6, 8.9, 9.0, 10.0, 12.0 and 12.1, which add `dit_rowshared` from a measured size on (1024 / 512 / 1024 / 640 / 256 / 1280 / 640 tokens), and so are its settings, apart from kernel launch settings, the unroll plan, the atom key mode, the `dit_gemm` tiles measured per GPU generation and the settings for token counts between multiples of 64, which are on where they were measured (8.9 and 12.0). Nothing is selected by card model: where cards of one generation want different tiles (`dit_gemm`), the table is keyed by the number of streaming multiprocessors the driver reports, and a card that was not measured takes the nearest one. `af3_faster/gpu_profiles.json` has three parts:
 
 * `defaults`: the levers and their settings.
-* `compute_capability`: what belongs to a GPU generation, keyed by CUDA compute capability. That is kernel tile rows (`tiles_from` another capability, its own measured `tiles`, or both), or a setting measured to differ on that generation (merged over the defaults). The entries are 8.6 (tile rows measured on the RTX 3090 Ti, the unroll plan bounded by memory, `dit_rowshared` from 768 tokens, the kit's CUDA triangle-attention row from 1280 and the atom key windows read in place), 8.9 (the same unroll plan, `dit_rowshared` from 1024 tokens, the CUDA row from 1408, the key windows read in place and the masked last tile at token counts between multiples of 64), 12.0 (the query block of the row-shared attention core, the same unroll plan, `dit_rowshared` from 1280 tokens and the masked last tile at token counts between multiples of 64; the CUDA row is opt-in) and 12.1 (NVIDIA GB10: the 12.0 table with rows measured on the card, the same settings, `dit_rowshared` from 640 tokens and the CUDA row from 960). 8.0 (NVIDIA A100-SXM4-40GB: the same unroll plan, `dit_rowshared` from 1024 tokens, the kit's own launch of the transition and triangle-multiplication kernels, and a `dit_gemm` table for 65-512 tokens; it also names the CUDA row). 9.0 (NVIDIA H100 PCIe: the same unroll plan, `dit_rowshared` from 1024 tokens, the kit's own launch of the transition and triangle-multiplication kernels, and a `dit_gemm` table for 257-512 tokens). 10.0 (NVIDIA B200: af3-faster's sm_100 builds of the kit's two CUDA triangle-attention rows, `cuda_sm90a` from 384 tokens and `cuda_80` from 256, the same unroll plan, `dit_rowshared` from 256 tokens, the kit's own launch of the pair-transition kernel, and a `dit_gemm` table for 65-768 tokens). 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0 carry `dit_gemm` tile tables by SM count (108 on 8.0; 84 on 8.6; 46, 56, 66 and 128 on 8.9; 114 on 9.0; 148 on 10.0; 84 and 170 on 12.0); a capability without one (12.1) runs cuBLAS and tokamax's own tile as before. On 12.1 the table of the tile sweep was measured per seed on the GB10 and gained nothing at 64-1024 tokens, so that capability has none.
-* `validated_builds`: the levers ported to each AlphaFold 3 build (`alphafold3 3.0.4` and `alphafold3-colabfold 3.1.7`). On any other build they are skipped with a log line; `AF3_FASTER_EXTRA_FORCE=1` overrides.
+* `compute_capability`: what belongs to a GPU generation, keyed by CUDA compute capability. That is kernel tile rows (`tiles_from` another capability, its own measured `tiles`, or both), or a setting measured to differ on that generation (merged over the defaults). The entries are 8.6 (tile rows measured on the RTX 3090 Ti, the unroll plan bounded by memory, `dit_rowshared` from 512 tokens, the kit's CUDA triangle-attention row from 400 and the atom key windows read in place), 8.9 (the same unroll plan, `dit_rowshared` from 1024 tokens, the CUDA row from 400, the key windows read in place and the masked last tile at token counts between multiples of 64), 12.0 (the query block of the row-shared attention core, the same unroll plan, `dit_rowshared` from 1280 tokens, af3-faster's 2 x 128 build of the CUDA row from 256 and the masked last tile at token counts between multiples of 64) and 12.1 (NVIDIA GB10: the 12.0 table with rows measured on the card, the same settings, `dit_rowshared` from 640 tokens and the CUDA row from 960). 8.0 (NVIDIA A100-SXM4-40GB: the same unroll plan, `dit_rowshared` from 1024 tokens, the kit's own launch of the transition and triangle-multiplication kernels, and a `dit_gemm` table for 65-512 tokens; it also names the CUDA row). 9.0 (NVIDIA H100 PCIe: the same unroll plan, `dit_rowshared` from 640 tokens, the kit's own launch of the transition and triangle-multiplication kernels, and a `dit_gemm` table for 257-512 tokens). 10.0 (NVIDIA B200: af3-faster's sm_100 builds of the kit's two CUDA triangle-attention rows, `cuda_sm90a` from 384 tokens and `cuda_80` from 256, the same unroll plan, `dit_rowshared` from 256 tokens, the kit's own launch of the pair-transition kernel, and a `dit_gemm` table for 65-768 tokens). 8.0, 8.6, 8.9, 9.0, 10.0 and 12.0 carry `dit_gemm` tile tables by SM count (108 on 8.0; 84 on 8.6; 46, 56, 66 and 128 on 8.9; 114 on 9.0; 148 on 10.0; 84 and 170 on 12.0); a capability without one (12.1) runs cuBLAS and tokamax's own tile as before. On 12.1 the table of the tile sweep was measured per seed on the GB10 and gained nothing at 64-1024 tokens, so that capability has none.
+* `validated_builds`: the levers ported to each AlphaFold 3 build (`alphafold3 3.0.4` and `3.0.5`, `alphafold3-colabfold 3.1.7` to `3.1.21`). On any other build they are skipped with a log line; `AF3_FASTER_EXTRA_FORCE=1` overrides.
 
 | Setting | Default | Meaning |
 |---------|---------|---------|
@@ -891,16 +1111,18 @@ The lever set is the same on every card except compute capability 8.0, 8.6, 8.9,
 | `MSA_ROWS` | `64,512` | `msa_rows`: row counts the padded MSA features may be cropped to; an alignment deeper than the last one keeps the stock padding. `off` keeps it always. |
 | `LOGITS_HOIST_WHEN` | `full` | `token_logits_hoist` (not a default lever): `full` hoists the token transformer's pair logits only where the diffusion step is fully unrolled (no extra memory there), `always` at every size up to `LOGITS_HOIST_MAX_GB` (default 8). Under the fully unrolled step it is skipped above 1708 tokens (see [Padding that was computed](#padding-that-was-computed-atom-rows-and-msa-rows)). |
 | `LAUNCH_TRIMUL` | `t1=64,w1=8`; empty on compute capability 8.0 and 9.0 | Tile and warps of the triangle-multiplication prologue. An empty value is the kit's own launch of the kernel (measured the same or 1 % faster there, so the entry stays with the kit). |
-| `LAUNCH_TRANSITION` | `t=128,num_warps=8,num_stages=1`; empty on compute capability 8.0, 9.0 and 10.0 | Tile, warps and pipeline stages of the pair-transition kernel. An empty value is the kit's own launch of the kernel (measured the same or 1 % faster on 8.0 and 9.0, so the entry stays with the kit; on 10.0 the same with AlphaFold 3 weights and 2-3 % faster with OpenFold3 weights). |
-| `LAUNCH_ROWATTN` | unset; `bq=128` on compute capability 12.0 and 12.1 | Launch of the row-shared triangle-attention core: query block (`bq`; where it does not divide the token count the kernel masks the short last block, `AF3_FASTER_ROWATTN_BQ_EXACT=1` falls back to 64 there), rows per program (`rows`, `group_rows`), `num_warps`, `num_stages`. The key block sets the summation order and is not a setting. |
-| `PAIR_RAGGED` | `0`; `1` on compute capability 8.9 and 12.0 | Token counts between multiples of 64 (see [Token buckets between multiples of 64](#token-buckets-between-multiples-of-64)): `1` keeps the fused triangle attention at a pair size its 64-wide prologue and epilogue tiles do not divide: the two kernels then take their tiles across the rows of the pair tensor and mask the one short tile at its end (`extra/triattn_flat.py`; bf16 activations, a float32 model keeps the stock module); `0` runs the stock attention module at such a size, as before. Where the fused triangle multiplication is the `fpf_trimul` row, `1` also runs its prologue and epilogue on such tiles at a size the row's own tiles do not divide (`extra/trimul_flat.py`), where the kit's block zero-pads the activation for the call. Nothing changes at a multiple of 64. |
+| `LAUNCH_TRANSITION` | `t=128,num_warps=8,num_stages=1`; empty on compute capability 8.0, 9.0 and 10.0 | Tile, warps and pipeline stages of the pair-transition kernel; on 12.0 also `t1=16,r1=1024,t2=32,r2=4096`: the residual kernel of the pair stack takes the row tile `t<i>` for a call of up to `r<i>` rows (i from 1 to 3), so a 32-token pair grid (1024 rows) runs on 16-row tiles and a 64-token one on 32-row tiles, where the 128-row tile leaves fewer programs than the card has SMs (RTX 5090: 1.03-1.04x per seed at 32 and 64 tokens, the same output; RTX 4090: 1.00x, not set). An empty value is the kit's own launch of the kernel (measured the same or 1 % faster on 8.0 and 9.0, so the entry stays with the kit; on 10.0 the same with AlphaFold 3 weights and 2-3 % faster with OpenFold3 weights). |
+| `LAUNCH_ROWATTN` | unset; `bq=128` on compute capability 12.0, `bq=128,bq1=64,n1=960` on 12.1 | Launch of the row-shared triangle-attention core: query block (`bq`; where it does not divide the token count the kernel masks the short last block, `AF3_FASTER_ROWATTN_BQ_EXACT=1` falls back to 64 there), rows per program (`rows`, `group_rows`), `num_warps`, `num_stages`. `bq1` / `n1`: the query block at a token count that 64 does not divide, up to `n1` tokens (NVIDIA GB10: the 64-wide block at the buckets between multiples of 64 from 544 to 928 tokens, 1.02-1.11x per seed over the 128-wide one there, the same output). The key block sets the summation order and is not a setting. |
+| `LAUNCH_TRIMUL_PAD` | unset; `608-695=704` on compute capability 12.1 | `<tokens>=<length>` or `<first tokens>-<last tokens>=<length>` entries, comma-separated, the first that covers the token count wins: the length of the summed axis of the triangle multiplication's batched product (the `cd_trimul` row) at those token counts, in place of the next multiple of 8. The two operand planes are zero beyond the pair grid, so a longer summed axis changes no result and the output is bit-identical; it is for a token count at which the card's BLAS takes a slower routine than at a nearby longer axis (NVIDIA GB10: 3.5 ms per product at 672 tokens, 1.9 ms at 704; 1.03-1.05x per seed at the 608-, 640- and 672-token buckets). The length must be a multiple of 8 and at least the last token count of its range. |
+| `ROWATTN_TOKENS` | unset; `224-384` on compute capability 12.1 | `<first tokens>-<last tokens>`: a token range in which the row-shared triangle-attention core serves in place of the row the tile table gives (NVIDIA GB10: in place of `cd_triatt`, 1.10-1.16x per seed from 224 to 384 tokens, 0.02-0.05 A from the entry before). The row-shared kernel must be available at the size; unset or empty leaves the table's row. |
+| `PAIR_RAGGED` | `0`; `1` on compute capability 8.6, 8.9, 12.0 and 12.1 | Token counts between multiples of 64 (see [Token buckets between multiples of 64](#token-buckets-between-multiples-of-64)): `1` keeps the fused triangle attention at a pair size its 64-wide prologue and epilogue tiles do not divide: the two kernels then take their tiles across the rows of the pair tensor and mask the one short tile at its end (`extra/triattn_flat.py`; bf16 activations, a float32 model keeps the stock module); `0` runs the stock attention module at such a size, as before. Where the fused triangle multiplication is the `fpf_trimul` row, `1` also runs its prologue and epilogue on such tiles at a size the row's own tiles do not divide (`extra/trimul_flat.py`), where the kit's block zero-pads the activation for the call. Nothing changes at a multiple of 64. |
 | `DIT_MIN_TOKENS` | `0`; `1024` on compute capability 8.0, `512` on 8.6, `1024` on 8.9, `640` on 9.0, `256` on 10.0, `1280` on 12.0, `640` on 12.1 | Smallest token count at which `dit_rowshared` serves the diffusion attention; below it the kit's kernel does (only read when the lever is on). |
 | `LAUNCH_DITATTN` | `rows=1,bq=64,bk=32,num_warps=4,num_stages=2,group_rows=32` | Launch of the `dit_rowshared` lever's kernel (only read when the lever is on). |
-| `DITATTN_RAGGED` | `0`; `1` on compute capability 8.9 and 12.0 | Token counts between multiples of 64: `1` lets `dit_rowshared` serve a size its query or key block does not divide, the kernel masking its short last block; `0` sends such a size to the kit's kernel, as before. Nothing changes at a multiple of 64, and nothing below `DIT_MIN_TOKENS`. |
+| `DITATTN_RAGGED` | `0`; `1` on compute capability 8.6, 8.9, 12.0 and 12.1 | Token counts between multiples of 64: `1` lets `dit_rowshared` serve a size its query or key block does not divide, the kernel masking its short last block; `0` sends such a size to the kit's kernel, as before. Nothing changes at a multiple of 64, and nothing below `DIT_MIN_TOKENS`. |
 | `COND_MERGE_MAX_TOKENS` | `512` | Largest token count at which `dit_cond_merge` merges the conditioning projections. |
 | `LAUNCH_DITGEMM` | unset (the capability's tile table) | One tile `bm=..,bn=..,bk=..,num_warps=..,num_stages=..` for every GEMM of `dit_gemm`, whatever the size (experiments). |
 | `DITGEMM_MAX_TOKENS` | unset (the tile table decides) | Largest token count `dit_gemm` serves. |
-| `DITGEMM_RAGGED` | `0`; `1` on compute capability 8.9 and 12.0 | Token counts between multiples of 64: `1` keeps a 64-row tile for the products of `dit_gemm` where 64 does not divide the rows and masks the short last tile; `0` halves the tile to 32 rows and leaves a row count that 32 does not divide to cuBLAS, as before. Nothing changes at a multiple of 64. |
+| `DITGEMM_RAGGED` | `0`; `1` on compute capability 8.6, 8.9 and 12.0 | Token counts between multiples of 64: `1` keeps a 64-row tile for the products of `dit_gemm` where 64 does not divide the rows and masks the short last tile; `0` halves the tile to 32 rows and leaves a row count that 32 does not divide to cuBLAS, as before. Nothing changes at a multiple of 64, except on a tile table with `"rows": "keep"` (8.9, 128 SMs; 8.6, 84 SMs), whose row tiles are then not halved at all. `keep` does that for every table (experiments). |
 | `OF3_HOIST_MAX_TOKENS` | `mem540res4.6`; `mem604res8.3,mem540res0.7` on compute capability 8.0; `mem540res0.7` on compute capability 9.0; `mem526res3.2` on compute capability 12.0 | OpenFold3 weights (`of3_logits_hoist`): largest token count whose token-transformer pair logits stay resident for the 200 steps (24 blocks x 16 heads x N^2 float32: 12 GiB at 2816 tokens). Above it the atom logits are still hoisted and the token transformer projects its pair logits in the step, as the build does (`dit_cond_merge` and `dit_flat` step aside with it), which is slower and needs less memory. A token count, or `mem<k>res<r>` for `k * sqrt(GiB - r)` tokens of the memory XLA may use, or several of them separated by commas (the smallest applies); empty: no bound. See [the largest OpenFold3 size](#the-largest-openfold3-size). |
 | `TRIMUL_XLA_MIN_DRIVER_MIB` | `800` | Compute capability 9.0, where the kit's compiled triangle multiplication (`trimul_xla`) serves: the least memory, in MiB, that must be left outside XLA's pool (card memory x (1 - `XLA_CLIENT_MEM_FRACTION`)) for that kernel to be used. Below it the kernel is switched off by its own word (`MODEL_OPT_LEVERS_OFF=trimul_xla:native_xla`), the Pallas kernel serves those calls and the log says `PROFILE trimul_xla=off ... reason=driver_memory`. Measured on an H100 (81559 MiB): with 636 MiB left (fraction 0.9922, fullFold's default there) the first 512-token job fails while XLA instantiates its CUDA graphs; with 644 MiB (0.9921) the kit levers run but the default set still fails at 2048 and 4096 tokens; with 816 MiB (0.99) everything runs. The compiled kernel is worth about 2 % per seed with the kit's levers alone and nothing with the extra levers (0.5-1 % slower, 512-2048 tokens, OpenFold3). `0` switches the check off. On a host that is not x86-64 the kernel is switched off the same way whatever the memory: on the aarch64 GH200 the driver rejects the shipped cubins (`cuModuleLoadData: device kernel image is invalid`). |
 | `DIT_FLAT_MAX_TOKENS` | unset (no bound) | Largest token count `dit_flat` serves. Whatever this says, it steps aside from 1709 tokens (byte offsets into the logits array reach 2^32 there). |
@@ -912,7 +1134,7 @@ The lever set is the same on every card except compute capability 8.0, 8.6, 8.9,
 
 Every setting can be overridden for one run with `AF3_FASTER_<SETTING>`; an empty value gives a launch setting back to the kit. A value that does not parse (`AF3_FASTER_DIT_MIN_TOKENS=off`, `AF3_FASTER_LAUNCH_ROWATTN=bq=`, an unroll plan with a typo) does not stop the run: it is reported once as `[af3-faster] WARNING AF3_FASTER_<SETTING>=... ignored: <reason>. Using <value> (GPU profile)` and the run continues with the profile's value. A malformed value in a profile file is an error.
 
-Launch settings are tile, warp and stage numbers, and most combinations leave the output bit-identical, but not all: the triangle-attention epilogue (`LAUNCH_TRIATTN`) with a 32-row tile and 16 warps (`t2=32,w2=16`, at any stage count) rounds differently on the RTX 5090 and the GB10, while 32 rows with 8 warps, or 64 rows with 16 warps, do not. It is no faster either. Run any new combination against the defaults on one input and compare the output before relying on it. The `AF3X_*` names of the old package are still read.
+Launch settings are tile, warp and stage numbers, and most combinations leave the output bit-identical, but not all: the triangle-attention epilogue (`LAUNCH_TRIATTN`) with a 32-row tile and 16 warps (`t2=32,w2=16`, at any stage count) rounds differently on the RTX 5090 and the GB10, while 32 rows with 8 warps, or 64 rows with 16 warps, do not. It is no faster either. `LAUNCH_TRIMUL_PAD` moves the product to another routine of the card's BLAS, which is free to sum in another order: the one entry set (672 tokens at side 704 on the GB10) gives the same output bit for bit, another size or card may not. Run any new combination against the defaults on one input and compare the output before relying on it. The `AF3X_*` names of the old package are still read.
 
 ```bash
 af3-faster profiles                  # the defaults, the per-capability entries, and what this machine resolves to
@@ -922,11 +1144,13 @@ af3-faster --unroll='512:full,*:inner' ...
 af3-faster --gpu-profile=default ... # ignore this capability's entry (for example the 8.6 tile rows)
 ```
 
+`--gpu-profile=default` (or another capability's name) leaves out everything that was measured on this card's generation: its settings and tile rows, and also its CUDA triangle-attention rows (`triattn_xla`) and its `dit_gemm` tile table, since another capability's binaries and tile counts do not carry over. The levers themselves stay on and run on the defaults.
+
 The same switches as environment variables, for callers that import `af3_faster.install` (fullFold): `AF3_FASTER_EXTRA`, `AF3_FASTER_UNROLL`, `AF3_FASTER_GPU_PROFILE`.
 
 ### The CUDA triangle-attention row on 8.9, and ptxas builds
 
-The CUDA row serves the pair-stack triangle attention on compute capability 8.9 from 400 tokens (`triattn_xla` in the 8.9 entry), as it does on 8.6, with af3-faster's 2 x 128 build of the kit's kernel (`bin/cuda/sm_80_2x128`, see [the 2 x 128 builds](#the-2-x-128-builds-of-the-cuda-row-120-89-86)). With the kit's own library the row paid only from 1408 tokens. Per seed with the kit's library against the default set without it (AlphaFold 3 weights, off / on run twice, 3 seeds):
+The CUDA row serves the pair-stack triangle attention on compute capability 8.9 from 352 tokens (`triattn_xla` in the 8.9 entry; from 400 tokens on 8.6), with af3-faster's 2 x 128 build of the kit's kernel (`bin/cuda/sm_80_2x128`, see [the 2 x 128 builds](#the-2-x-128-builds-of-the-cuda-row-120-89-86)). With the kit's own library the row paid only from 1408 tokens. Per seed with the kit's library against the default set without it (AlphaFold 3 weights, off / on run twice, 3 seeds):
 
 | Card | 1280 | 1408 | 1536 | 1792 | 2048 | 2304 |
 |---|---|---|---|---|---|---|
@@ -1019,7 +1243,7 @@ On the confident residues no input on any card deviates more than its seed-to-se
 * **`dit_cond_merge` and `dit_gemm`** (the rows above include them). Against the default set without the two, same inputs: 1.01x to 1.08x per seed over the whole set (most of it at 128 to 384 tokens: 1.07-1.18x there on the RTX 5090, 1.01-1.03x from 512), a median CA deviation of 0.02-0.04 A on the inputs with pLDDT >= 80 against 0.53-0.56 A between seeds, the largest 0.23 A, and no input above its seed-to-seed spread on any card, whole chain or confident residues.
 
 * **Compute capability 12.0.** Before `dit_cond_merge` and `dit_gemm` the default set was bit-identical to the kit levers on 16 of the 25 inputs on the RTX 5090; with them it is on none, and the largest deviation is 0.21 A over the whole chain and 0.12 A on the confident residues. The speed-ups are with the 12.0 entry's row-attention query block (`LAUNCH_ROWATTN`), which leaves the output of every input as it was without it. The 12.0 entry also runs the diffusion head fully unrolled above 1024 tokens while memory allows (`mem400`: up to about 2250 tokens on 32 GB) and `dit_rowshared` from 1280 tokens. On the RTX 5090, per seed, off / on twice: the unroll 1.04-1.055x at 1152-2048 tokens, `dit_rowshared` 1.02-1.03x at 1280-2816 (1.00x up to 768, 1.01x at 1024), both 1.08x at 1536 and 2048. On 30 real inputs of 128-2240 tokens that is 1.08-1.13x at 1088-2240 tokens over the defaults before, with a median CA deviation of 0.13 A against 4.2 A between seeds and no input above its seed spread. The card's largest bucket is 2816 tokens (195 s per seed, kit levers 247 s). The table rows above include it (the RTX 5090 row goes to 2240 tokens).
-* **Compute capability 12.1 (NVIDIA GB10).** The kit levers alone run on the 12.0 tile table that the 12.1 entry lends them; without it the kit refuses to run on this capability. The default set is bit-identical to the kit levers on 23 of the 25 inputs. The 12.1 entry also runs `dit_rowshared` from 640 tokens and the diffusion head fully unrolled above 1024 tokens while memory allows (`mem400`: up to 4299 tokens on this card). On 12 real inputs of 832-2240 tokens that is 1.06-1.07x per seed at 832-960 tokens and 1.12-1.16x at 1088-2240 over the defaults before, with a median CA deviation of 0.17 A against 29 A between seeds and no input above its seed spread; 4096 tokens runs fully unrolled (2559 s per seed, kit levers 3261 s) and 4608 tokens with the nested stacks only (3555 s). The table rows above were measured before this change. Two more changes: the 128-wide query block also serves token counts that 128 does not divide (half of the 64-token buckets; bit-identical output, 1.03x per seed at 960 and 1088 tokens, 1.05x at 1344, 1.06x at 1856, 1.00x at 704; the same launch applies on 12.0, not measured there yet), and the kit's CUDA triangle-attention row, built for aarch64, serves from 960 tokens (table above). On 7 real inputs of 1088-2240 tokens the row gave 1.03-1.14x per seed against the launch before both changes, with no input above its seed spread on the confident residues.
+* **Compute capability 12.1 (NVIDIA GB10).** The kit levers alone run on the 12.0 tile table that the 12.1 entry lends them; without it the kit refuses to run on this capability. The default set is bit-identical to the kit levers on 23 of the 25 inputs. The 12.1 entry also runs `dit_rowshared` from 640 tokens and the diffusion head fully unrolled above 1024 tokens while memory allows (`mem400`: up to 4299 tokens on this card). On 12 real inputs of 832-2240 tokens that is 1.06-1.07x per seed at 832-960 tokens and 1.12-1.16x at 1088-2240 over the defaults before, with a median CA deviation of 0.17 A against 29 A between seeds and no input above its seed spread; 4096 tokens runs fully unrolled (2559 s per seed, kit levers 3261 s) and 4608 tokens with the nested stacks only (3555 s). The table rows above were measured before this change. Two more changes: the 128-wide query block also serves token counts that 128 does not divide (half of the 64-token buckets; bit-identical output, 1.03x per seed at 960 and 1088 tokens, 1.05x at 1344, 1.06x at 1856, 1.00x at 704; the same launch applies on 12.0, not measured there yet), and the kit's CUDA triangle-attention row, built for aarch64, serves from 960 tokens (table above). On 7 real inputs of 1088-2240 tokens the row gave 1.03-1.14x per seed against the launch before both changes, with no input above its seed spread on the confident residues. Token buckets between multiples of 64 up to 768 tokens have settings of their own on this entry: see [Token buckets between multiples of 64](#token-buckets-between-multiples-of-64).
 * **Compute capability 8.9 and 8.6: one input above its whole-chain spread.** It is the same input on the five cards, PIK3CA (1088 tokens, mean pLDDT 86.7): 1.7 A against 0.7 A. Its last 21 residues (pLDDT 46) are placed elsewhere in three of the ten samples; the other 1044 residues agree to 0.17 A. Two seeds understate the spread of this input, see the ten-seed table below.
 * **Top-ranked sample.** Where two samples have nearly equal ranking scores another one can come first. On the 8.9 and 8.6 cards this happens for KRAS: the top-ranked samples differ by 1.9 to 2.6 A over the whole chain and by 0.2 A on the confident residues, at a ranking score that changes by 0.001.
 * **RTX 3090 Ti.** The row includes its tile rows: the kit levers alone run the kit's safe rows there (see below).

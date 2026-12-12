@@ -14,7 +14,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "af3-faster"
-version = "0.4.0"
+version = "0.4.1"
 description = "Fast mode for an existing AlphaFold 3 install: FlashPairformer + Pallas levers, exact-math extra levers, per-GPU profiles"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,10 +22,23 @@ license = {text = "Apache-2.0"}
 dependencies = []
 
 [project.optional-dependencies]
-# AlphaFold 3 itself with everything it needs, for an environment that has none. Not a plain dependency: it installs into the same
-# `alphafold3` folder as google-deepmind's and would overwrite one that is already there. (`alphafold3` on PyPI is an unrelated package.)
+# google-deepmind AlphaFold 3 3.0.4: the exact versions it pins. AlphaFold 3 itself is not on PyPI (`alphafold3` there is an unrelated
+# package) and PyPI refuses git dependencies, so `af3-faster setup` builds it afterwards (af3_faster/setup_cmd.py).
 alphafold3 = [
-  "alphafold3-colabfold==3.1.7",
+  "absl-py>=2.3.1",
+  "dm-haiku==0.0.16",
+  "etils[epath]",
+  "jax[cuda12]==0.10.2",
+  "numpy",
+  "rdkit==2025.9.4",
+  "tokamax==0.0.12",
+  "tqdm",
+  "zstandard",
+]
+# sokrypton's colabfold-jax build (AlphaFold 3, OpenFold3 and the other ported models) with the versions it was validated with. Not a plain
+# dependency: it installs into the same `alphafold3` folder as google-deepmind's and would overwrite one that is already there.
+colabfold-jax = [
+  "alphafold3-colabfold==3.1.21",
   "jax[cuda12]==0.10.2",
   "dm-haiku==0.0.17",
   "tokamax==0.0.12",

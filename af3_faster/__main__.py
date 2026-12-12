@@ -138,8 +138,12 @@ def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__.strip() + "\n\n    af3-faster doctor      is this machine ready, and what is missing\n"
+              "    af3-faster setup       install google-deepmind AlphaFold 3 3.0.4 (after pip install af3-faster[alphafold3])\n"
               "    af3-faster --helpfull  every flag of AlphaFold 3 itself")
         return
+    if argv[0] == "setup":
+        from af3_faster.setup_cmd import main as setup_main
+        sys.exit(setup_main(argv[1:]))
     if argv[0] == "doctor":
         _reexec_if_needed()
         from af3_faster.doctor import main as doctor_main

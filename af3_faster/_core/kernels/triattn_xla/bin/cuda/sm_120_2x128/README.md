@@ -29,4 +29,4 @@ Measured on an RTX 5090:
   its own seeds are from each other.
 
 Loaded by `_sm80.py` on compute capability 12.0 only (`ARCH_BY_CC`); 12.1 (NVIDIA GB10) keeps `bin/cuda/sm_120`, where this build was not measured. The 12.0 entry of
-`gpu_profiles.json` uses the row from 400 tokens.
+`gpu_profiles.json` uses the row from 256 tokens.

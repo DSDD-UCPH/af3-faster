@@ -20,6 +20,270 @@ def test_parse_model_flag():
     assert compat.parse_model_flag(["--model", "openbind0", "--out=y"]) == "openbind0"
 
 
+def test_fork_args_takes_the_layer_arguments_of_newer_colabfold(monkeypatch):
+    from af3_faster import forkargs
+
+    class Stock:                                   # a stock layer of colabfold >= 3.1.15: adds the residual itself
+        def __call__(self, act, mask, residual=None, keep_mask=None, new_flag=None):
+            out = act * 10
+            return out if residual is None else residual + out
+
+    class Lower(Stock):                            # an af3-faster replacement written for (act, mask) ...
+        def __call__(self, act, mask):
+            return act * 10 + 0.25
+
+    class Faster(Lower):                           # ... and one rebound on top of it (FlashPairformer over TRIMUL_CD)
+        def __call__(self, act, mask):
+            return super().__call__(act, mask) + 0.25
+
+    class OwnResidual(Stock):                      # a replacement that takes the residual itself
+        def __call__(self, act, mask, residual=None):
+            return act * 10 + (0 if residual is None else residual) + 0.125
+
+    class Helper:                                  # an af3-faster class that replaces no stock layer: left alone
+        def __call__(self, x):
+            return x
+
+    class KwTop(Lower):                            # takes **kwargs and hands them down (dit_flat over dit_cond_merge)
+        def __call__(self, *args, **kwargs):
+            return super().__call__(*args, **kwargs) + 0.5
+
+    Stock.__module__ = "alphafold3.model.network.modules"
+    monkeypatch.setattr(forkargs, "_ours", lambda cls: cls in (Lower, Faster, OwnResidual, Helper, KwTop))   # stand-ins for af3-faster's
+    modules = types.SimpleNamespace(TriangleMultiplication=Faster, GridSelfAttention=Stock, TransitionBlock=OwnResidual, helper=Helper,
+                                    OuterProductMean=KwTop)
+    assert sorted(forkargs.wrap_installed(modules)) == ["Faster", "KwTop", "Lower", "OwnResidual"]
+    assert sorted(forkargs.wrap_installed(modules)) == ["Faster", "KwTop", "Lower", "OwnResidual"]   # idempotent: wrapped once
+    assert KwTop()(1, None) == 10.75                               # the stack serves the calls it knows
+    assert KwTop()(1, None, new_flag=True) == 10                   # one beneath does not take new_flag: the stock layer serves it
+    assert not hasattr(Helper.__call__, "_af3_faster_fork_args")
+    assert OwnResidual()(1, None, residual=2) == 12.125            # passed to it, not added a second time
+    layer = Faster()
+    assert layer(1, None) == 10.5                                  # orig / colabfold 3.1.7: unchanged
+    assert layer(1, None, residual=2) == 12.5                      # residual added once to the replacement's output
+    assert layer(1, None, keep_mask="km") == 10.5                  # PAD_KEEP off: the build ignores keep_mask too
+    monkeypatch.setattr(forkargs, "_pad_keep", lambda: True)
+    assert layer(1, None, residual=2, keep_mask="km") == 12        # PAD_KEEP on: down to the stock layer, which adds the residual itself
+    monkeypatch.setattr(forkargs, "_pad_keep", lambda: False)
+    assert Lower()(1, None, new_flag=True) == 10                   # an argument the replacement does not know: the stock layer
+    assert forkargs.FALLBACK[("Lower", "new_flag")] == 1
+    assert Stock.__call__.__name__ == "__call__" and not hasattr(Stock.__call__, "_af3_faster_fork_args")
+
+
+def test_fork_args_knows_af3_faster_classes_by_their_source_file():
+    from af3_faster import forkargs
+
+    class Stock:
+        def __call__(self, x):
+            return x
+
+    Stock.__module__ = "alphafold3.model.network.diffusion_transformer"
+    assert not forkargs._ours(Stock) and not forkargs._ours(object)
+    cls = type("Named", (Stock,), {"__call__": compat.parse_model_flag})        # a __call__ written in af3_faster/ ...
+    cls.__module__ = "alphafold3.model.network.diffusion_transformer"         # ... under AlphaFold 3's module name, as HOIST_LOGITS does
+    assert forkargs._ours(cls)
+
+
+def _in_package(fn):
+    """A copy of ``fn`` whose code reads as written in af3_faster/ (what a lever's ``__call__`` is)."""
+    return types.FunctionType(fn.__code__.replace(co_filename=str(PKG / "extra" / "a_lever.py")), fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__)
+
+
+def test_fork_args_reads_a_lever_class_through_functools_wraps_and_its_own_wrapper():
+    """HOIST_LOGITS, dit_cond_merge and dit_flat write ``__call__(self, *args, **kwargs)`` under ``functools.wraps(Stock.__call__)``: the
+    class is still af3-faster's (also once wrapped here), and its own parameters are ``**kwargs``, not the stock layer's."""
+    import functools
+    import inspect
+    from af3_faster import forkargs
+
+    class Stock:
+        def __call__(self, act, mask, residual=None):
+            return act * 10 if residual is None else residual + act * 10
+
+    Stock.__module__ = "alphafold3.model.network.diffusion_head"
+
+    def call(self, *args, **kwargs):
+        mode = kwargs.pop("mode", None)                  # the lever's own argument, passed by the lever class above it
+        return Stock.__call__(self, *args, **kwargs) + (1.5 if mode == "precompute" else 0.5)
+
+    call = functools.wraps(Stock.__call__)(_in_package(call))
+    call.__signature__ = inspect.signature(Stock.__call__)
+    Lever = type("DiffusionHead", (Stock,), {"__call__": call, "__module__": Stock.__module__})
+    assert call.__wrapped__ is Stock.__call__ and forkargs._own_call(Lever) is call
+    assert forkargs._ours(Lever) and not forkargs._ours(Stock)
+    assert forkargs._accepts(call) == ({"self"}, True)
+    forkargs.wrap(Lever)
+    assert forkargs._ours(Lever) and forkargs._own_call(Lever) is call        # a wrapped class is still af3-faster's: a later lever stacks on it
+    assert Lever()(1, None) == 10.5
+    assert Lever()(1, None, residual=2) == 12.5                               # **kwargs does not name residual: added here, once
+    # google-deepmind 3.0.4: dit_cond_merge's head calls the hoist's head beneath it with mode=. Read through functools.wraps that is
+    # not a stock parameter, and the stock layer raised on it; the lever takes it in its **kwargs.
+    before = dict(forkargs.FALLBACK)
+    assert Lever()(1, None, mode="precompute") == 11.5 and forkargs.FALLBACK == before
+
+
+def test_fork_args_wraps_every_class_of_a_stack_that_shares_one_name(monkeypatch):
+    """dit_flat over dit_cond_merge over HOIST_LOGITS all carry the stock class's name (Haiku parameter scopes): told apart by identity.
+    The first class that names its arguments decides; an argument only a lever passes to the class beneath it is not a newer build's."""
+    from af3_faster import forkargs
+
+    class Stock:
+        def __call__(self, act, mask, newer=None):
+            return act * 10
+
+    class Hoist(Stock):
+        def __call__(self, act, mask):
+            return act * 10 + 0.25
+
+    class Merge(Hoist):
+        def __call__(self, act, mask, mode="step"):                  # ``mode`` is the lever's own argument; Hoist beneath does not take it
+            return super().__call__(act, mask) + (1 if mode == "precompute" else 0)
+
+    class Flat(Merge):
+        def __call__(self, *args, **kwargs):
+            return super().__call__(*args, **kwargs) + 0.5
+
+    Stock.__module__ = "alphafold3.model.network.diffusion_transformer"
+    for c in (Hoist, Merge, Flat):
+        c.__name__ = "Transformer"
+    monkeypatch.setattr(forkargs, "_ours", lambda cls: cls in (Hoist, Merge, Flat))
+    monkeypatch.setattr(forkargs, "FALLBACK", {})
+    assert forkargs.wrap_installed(types.SimpleNamespace(Transformer=Flat)) == ["Transformer"] * 3
+    assert all(getattr(c.__dict__["__call__"], "_af3_faster_fork_args", False) for c in (Hoist, Merge, Flat))
+    assert Flat()(1, None) == 10.75
+    assert Flat()(1, None, mode="precompute") == 11.75 and not forkargs.FALLBACK     # named by the first class that names arguments
+    assert Flat()(1, None, residual=2) == 12.75                                      # added once, at the top
+    assert Flat()(1, None, newer=True) == 10 and forkargs.report() == {"Transformer:newer": 1}
+
+
+def test_extra_install_wraps_the_bound_layers_even_when_a_lever_fails(monkeypatch):
+    from af3_faster import extra, forkargs
+    calls = []
+    monkeypatch.setattr(extra, "_STATE", {"installed": None, "profile": None, "skipped": (), "aside": ()})
+    monkeypatch.setattr(extra, "plan", lambda environ=None: (types.SimpleNamespace(settings={}, id="default", build=""), ("pairfuse",), ()))
+    monkeypatch.setattr(extra.config, "set_profile", lambda settings: None)
+    monkeypatch.setattr(forkargs, "wrap_installed", lambda *a: calls.append("wrapped"))
+
+    def boom():
+        raise RuntimeError("lever")
+
+    monkeypatch.setattr(extra.importlib, "import_module", lambda name: types.SimpleNamespace(install=boom if name.endswith("pairfuse") else (lambda: None)))
+    with pytest.raises(RuntimeError):
+        extra.install()
+    assert calls == ["wrapped"]
+
+
+def test_extra_line_names_the_levers_that_stepped_aside(monkeypatch, capsys):
+    from af3_faster import extra, forkargs
+    monkeypatch.setattr(extra, "_STATE", {"installed": None, "profile": None, "skipped": (), "aside": ()})
+    monkeypatch.setattr(extra, "plan", lambda environ=None: (types.SimpleNamespace(settings={}, id="8.9", build="b"), ("pairfuse", "dit_flat"), ()))
+    monkeypatch.setattr(extra.config, "set_profile", lambda settings: None)
+    monkeypatch.setattr(forkargs, "wrap_installed", lambda *a: [])
+    monkeypatch.setattr(extra, "_retire_legacy_af3x", lambda: None)
+    monkeypatch.setattr(extra.atexit, "register", lambda fn: None)
+    monkeypatch.setattr(extra.profiles, "device", lambda: extra.profiles.Device("card", "8.9"))
+    monkeypatch.setattr(extra.importlib, "import_module", lambda name: types.SimpleNamespace(install=lambda: not name.endswith("dit_flat")))
+    assert extra.install() == ["pairfuse"]
+    assert "installed=pairfuse stepped_aside=dit_flat" in capsys.readouterr().out
+
+
+def test_pairfuse_leaves_a_call_with_an_argument_it_does_not_read_to_the_build(monkeypatch):
+    pytest.importorskip("haiku")
+    from af3_faster.extra import pairfuse as PF
+
+    class Stock:
+        def __call__(self, act, pair_mask, single_act=None, seq_mask=None, use_dropout=False, extra_pair_bias=None, keep_mask=None):
+            return "stock", keep_mask
+
+    monkeypatch.setitem(PF._STATE["counts"], "res_fallback", {})
+    _, New = PF._make_pairformer(types.SimpleNamespace(PairFormerIteration=Stock, hm=None))
+    assert New()("act", "mask", keep_mask="km") == ("stock", "km")           # the PAD_KEEP kernels' mask: the build's own iteration
+    assert PF._STATE["counts"]["res_fallback"] == {"fork_args:keep_mask": 1}
+
+
+def test_doctor_previews_the_levers_as_install_fast_decides_them(monkeypatch, capsys):
+    from af3_faster import doctor, install
+    reasons = {"HOIST_LOGITS": "native_pair_logits_precompute", "COND_SHARE": "native_sample_unsupported:anchor_missing"}
+    monkeypatch.setattr(install, "_skip_reason", lambda lever: reasons.get(lever))
+    monkeypatch.setattr(doctor.compat, "native_stack_ok", lambda: (False, "alphafold3_missing"))
+    try:
+        doctor.main([])
+    except SystemExit:
+        pass
+    out = capsys.readouterr().out
+    assert "HOIST_LOGITS:skip:native_pair_logits_precompute" in out and "COND_SHARE:skip:native_sample_unsupported:anchor_missing" in out
+
+
+def test_pair_logits_precompute_is_read_beneath_the_levers(monkeypatch):
+    DT = pytest.importorskip("alphafold3.model.network.diffusion_transformer")
+
+    class Stock:
+        def __call__(self, act, mask, precompute_pair_logits=False):
+            return act
+
+    class Lever(Stock):
+        def __call__(self, *args, **kwargs):
+            return super().__call__(*args, **kwargs)
+
+    monkeypatch.setattr(DT, "Transformer", Lever)
+    assert compat.native_precomputes_pair_logits()
+    monkeypatch.setattr(DT, "Transformer", type("Plain", (), {"__call__": lambda self, act, mask: act}))
+    assert not compat.native_precomputes_pair_logits()
+
+
+def test_cache_flag_without_the_colabfold_distribution_name(monkeypatch):
+    from importlib import metadata
+    from af3_faster import data_files
+    stock = metadata.version
+
+    def version(dist):
+        if dist == "alphafold3-colabfold":
+            raise metadata.PackageNotFoundError(dist)
+        return {"jax": "0.10.2", "tokamax": "0.0.12"}.get(dist) or stock(dist)
+
+    monkeypatch.setattr(metadata, "version", version)
+    monkeypatch.setattr(compat, "native_version", lambda: "3.1.21")
+    monkeypatch.setenv("XDG_CACHE_HOME", "/c")
+    assert data_files.cache_flag(["--json_path=x"]) == ["--cache_dir=/c/af3-faster/3.1.21-0.10.2-0.0.12"]
+    assert data_files.cache_flag(["--cache_dir=/mine"]) == []
+
+
+def test_build_and_card_entry_follow_what_is_installed_and_asked_for(monkeypatch):
+    from importlib import metadata
+    from af3_faster import profiles, setup_cmd
+    both = {"alphafold3-colabfold": "3.1.7", "alphafold3": "3.0.4"}
+
+    def version(dist):
+        if dist not in both:
+            raise metadata.PackageNotFoundError(dist)
+        return both[dist]
+
+    monkeypatch.setattr(profiles.metadata, "version", version)
+    monkeypatch.setattr(compat, "native_has_decoded_ccd", lambda: False)        # google-deepmind's package imports; the other is a leftover
+    assert profiles.alphafold3_build() == "alphafold3==3.0.4"
+    monkeypatch.setattr(compat, "native_has_decoded_ccd", lambda: True)
+    assert profiles.alphafold3_build() == "alphafold3-colabfold==3.1.7"
+    both.pop("alphafold3-colabfold")
+    assert profiles.alphafold3_build() == "alphafold3==3.0.4"
+    # the fork under google-deepmind's distribution name is not google-deepmind's: setup does not build over it unasked
+    monkeypatch.setattr(setup_cmd, "_version", lambda dist: {"alphafold3": "3.1.21"}.get(dist, ""))
+    assert setup_cmd.installed() == ("", "3.1.21")
+    monkeypatch.setattr(setup_cmd, "_version", lambda dist: {"alphafold3": "3.0.5"}.get(dist, ""))
+    assert setup_cmd.installed() == ("3.0.5", "")
+    dev = profiles.Device("NVIDIA GeForce RTX 4090", "8.9")
+    assert profiles.card_entry("triattn_xla", {}, dev)[1] and profiles.card_entry("triattn_xla", {"AF3_FASTER_GPU_PROFILE": "8.9"}, dev)[1]
+    for other in ("default", "12.0"):                                           # --gpu-profile leaves this card's own tables out
+        assert profiles.card_entry("triattn_xla", {"AF3_FASTER_GPU_PROFILE": other}, dev) == ("8.9", None)
+        assert profiles.card_entry("dit_gemm", {"AF3_FASTER_GPU_PROFILE": other}, dev) == ("8.9", None)
+
+
+def test_token_logits_hoist_says_so_where_it_has_no_seam(monkeypatch, capsys):
+    from af3_faster.extra import token_logits_hoist as TLH
+    monkeypatch.setitem(TLH._STATE, "installed", False)
+    monkeypatch.setattr(compat, "native_has_conditioning_only", lambda: True)   # the ColabFold tree
+    assert TLH.install() is False and "not installed" in capsys.readouterr().out
+
+
 def test_fast_allowed():
     assert compat.fast_allowed("alphafold3") and compat.fast_allowed("openfold3")
     assert not compat.fast_allowed("protenix") and not compat.fast_allowed("boltz2")
@@ -106,6 +370,7 @@ def test_hoist_logits_default_on_can_disable(monkeypatch):
     from af3_faster.levers import hoist_logits as hl
     monkeypatch.delenv("AF3_JAX_HOIST_LOGITS", raising=False)
     monkeypatch.delenv("MODEL_OPT_LEVERS_OFF", raising=False)
+    monkeypatch.setattr(compat, "native_precomputes_pair_logits", lambda: False)   # any build but colabfold 3.1.12 / 3.1.13
     apply_fast_env()
     assert os.environ["AF3_JAX_HOIST_LOGITS"] == "1"
     assert hl.wanted() is True
@@ -125,9 +390,10 @@ def test_per_block_pair_ln():
     assert compat.per_block_pair_ln(types.SimpleNamespace(model="openbind0")) is False
 
 
-def test_hoist_logits_native_safe_targets():
+def test_hoist_logits_native_safe_targets(monkeypatch):
     from af3_faster.install import NATIVE_SKIP, _skip_reason
     from af3_faster.levers import hoist_logits as hl
+    monkeypatch.setattr(compat, "native_precomputes_pair_logits", lambda: False)
     assert "HOIST_LOGITS" not in NATIVE_SKIP
     assert "ATOM_COND_HOIST" in NATIVE_SKIP
     assert _skip_reason("HOIST_LOGITS") is None
@@ -188,7 +454,7 @@ def test_prefix():
     assert PREFIX == "[af3-faster]"
     assert EXIT_NOT_ACTIVE == 3
     assert "openfold3" in FAST_MODELS
-    assert __version__ == "0.4.0"
+    assert __version__ == "0.4.1"
 
 
 def test_gate_refuses_protenix():
@@ -357,8 +623,15 @@ def test_main_of3_on_orig_exits_before_native(monkeypatch):
 def test_skip_hoist_logits_on_orig(monkeypatch):
     from af3_faster.install import _skip_reason
     monkeypatch.setattr(compat, "native_has_conditioning_only", lambda: False)
+    monkeypatch.setattr(compat, "native_precomputes_pair_logits", lambda: False)
     assert _skip_reason("HOIST_LOGITS") is None
     assert _skip_reason("DIFFUSION_HOIST") is None
+
+
+def test_skip_hoist_logits_where_colabfold_precomputes_them(monkeypatch):
+    from af3_faster.install import _skip_reason
+    monkeypatch.setattr(compat, "native_precomputes_pair_logits", lambda: True)          # alphafold3-colabfold 3.1.12 and 3.1.13
+    assert _skip_reason("HOIST_LOGITS") == "native_pair_logits_precompute"
 
 
 def test_skip_diffusion_hoist_on_colabfold(monkeypatch):
@@ -653,3 +926,40 @@ def test_cond_share_stays_supported_once_installed_and_wrapped_by_later_levers(t
     finally:
         CS.uninstall()
     assert mod.sample is stock
+
+
+def test_setup_builds_google_deepmind_alphafold3_only_where_it_should(monkeypatch, capsys):
+    from af3_faster import setup_cmd
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append((cmd, kw.get("env") or {}))
+        out = setup_cmd.DM_VERSION if "print(version('alphafold3'))" in cmd[-1] else ""
+        return types.SimpleNamespace(returncode=0, stdout=out + "\n", stderr="")
+
+    monkeypatch.setattr(setup_cmd.subprocess, "run", run)
+    monkeypatch.setattr(setup_cmd, "_compiler", lambda: "/usr/bin/c++")
+    monkeypatch.setattr(setup_cmd, "installed", lambda: ("", "3.1.21"))
+    assert setup_cmd.main([]) == 1 and not calls                         # colabfold-jax here: refuses to overwrite it
+    assert "--force" in capsys.readouterr().err
+    monkeypatch.setattr(setup_cmd, "installed", lambda: ("", ""))
+    monkeypatch.setattr(setup_cmd, "_compiler", lambda: "")
+    assert setup_cmd.main([]) == 1 and not calls                         # no compiler: says so before building
+    monkeypatch.setattr(setup_cmd, "_compiler", lambda: "/usr/bin/c++")
+    assert setup_cmd.main([]) == 0
+    pip = [c for c, _ in calls if c[1:4] == ["-m", "pip", "install"]]
+    assert pip and pip[0][-1] == setup_cmd.DM_SOURCE and setup_cmd.DM_SOURCE.endswith("v3.0.4.tar.gz")
+    assert [e for c, e in calls if c[1:4] == ["-m", "pip", "install"]][0]["SETUPTOOLS_SCM_PRETEND_VERSION_FOR_ALPHAFOLD3"] == "3.0.4"
+    assert any("data_files.ensure()" in c[-1] for c, _ in calls)          # then the chemical component data
+    calls.clear()
+    monkeypatch.setattr(setup_cmd, "installed", lambda: ("3.0.4", ""))
+    assert setup_cmd.main([]) == 0
+    assert not any(c[1:4] == ["-m", "pip", "install"] for c, _ in calls)  # already there: only the data check
+    assert setup_cmd.main(["--bogus"]) == 2
+
+
+def test_extras_pin_each_alphafold3_build():
+    import tomllib
+    extras = tomllib.loads((PKG.parent / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    assert "dm-haiku==0.0.16" in extras["alphafold3"] and not any("colabfold" in d for d in extras["alphafold3"])
+    assert "alphafold3-colabfold==3.1.21" in extras["colabfold-jax"] and "dm-haiku==0.0.17" in extras["colabfold-jax"]

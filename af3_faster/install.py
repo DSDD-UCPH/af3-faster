@@ -105,6 +105,8 @@ def _skip_reason(lever: str) -> str | None:
         return NATIVE_SKIP[lever]
     if lever == "DIFFUSION_HOIST" and compat.native_has_conditioning_only():
         return "native_pair_atom_cond"
+    if lever == "HOIST_LOGITS" and compat.native_precomputes_pair_logits():
+        return "native_pair_logits_precompute"
     return None
 
 
@@ -198,6 +200,8 @@ def install_fast() -> None:
         if is_oom(e):
             raise
         print(f"{PREFIX} SERVED warning=af3_flashpairformer import failed: {type(e).__name__}: {e}", flush=True)
+        from af3_faster import forkargs
+        forkargs.wrap_installed()                  # the tree levers bound above still have to take newer builds' layer arguments
         return
     _install_tree(late=True)
     _count_hoist()

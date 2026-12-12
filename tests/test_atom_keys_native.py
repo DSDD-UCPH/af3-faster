@@ -40,6 +40,8 @@ def native(monkeypatch):
     from af3_faster.levers import sampler_bf16 as SB
     if not (hasattr(DT, "_stack") and compat.native_has_conditioning_only()):
         pytest.skip("not the ColabFold tree")
+    if compat.native_precomputes_pair_logits():
+        pytest.skip("alphafold3-colabfold 3.1.12 and 3.1.13 precompute the pair logits themselves: HOIST_LOGITS, whose seam these tests drive, is not installed there")
     for name in ("AF3_FASTER_ATOM_KEYS", "AF3_FASTER_ATOM_NATIVE_HOIST"):
         monkeypatch.delenv(name, raising=False)
     SB.install()

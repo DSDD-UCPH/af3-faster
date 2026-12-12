@@ -179,10 +179,15 @@ def test_the_profile_switches_the_other_sizes_on_where_they_were_measured():
     from af3_faster import profiles
     table = profiles.load({})
     on = {cc for cc, e in table["compute_capability"].items() if (e.get("settings") or {}).get("PAIR_RAGGED") == "1"}
-    for name in ("DITGEMM_RAGGED", "DITATTN_RAGGED"):               # the three settings go together: a bucket between multiples of 64 needs all of them
-        assert on == {cc for cc, e in table["compute_capability"].items() if (e.get("settings") or {}).get(name) == "1"}, name
+    has = lambda name: {cc for cc, e in table["compute_capability"].items() if (e.get("settings") or {}).get(name) == "1"}  # noqa: E731
+    # RTX 5090 / RTX 5080, RTX 4090 / RTX 4070 SUPER and RTX 3090 Ti: all three settings. NVIDIA GB10 (12.1): not DITGEMM_RAGGED, it has
+    # no dit_gemm table; DITATTN_RAGGED acts from 640 tokens there, where its dit_rowshared starts (buckets 672 and 736)
+    assert on == has("DITATTN_RAGGED") == {"8.6", "8.9", "12.0", "12.1"} and has("DITGEMM_RAGGED") == on - {"12.1"}
+    for name in ("DITGEMM_RAGGED", "DITATTN_RAGGED"):
         assert name not in table["defaults"]["settings"]
-    assert on == {"8.9", "12.0"}                                    # RTX 5090 / RTX 5080 and RTX 4090 / RTX 4070 SUPER; no other capability was measured
+    assert "dit_gemm" not in table["compute_capability"]["12.1"] and table["compute_capability"]["12.1"]["settings"]["DIT_MIN_TOKENS"] == "640"
     assert "PAIR_RAGGED" not in table["defaults"]["settings"]
     for cc in on:
-        assert table["compute_capability"][cc].get("evidence_between_64"), cc
+        e = table["compute_capability"][cc]
+        need = {"12.1": ("evidence_buckets_32_to_512", "evidence_buckets_544_to_736"), "8.6": ("evidence_buckets_32_to_512",)}.get(cc, ("evidence_between_64",))
+        assert all(e.get(k) for k in need), cc

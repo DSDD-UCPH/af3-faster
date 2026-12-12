@@ -94,23 +94,21 @@ def main(_argv: list[str] | None = None) -> None:
     apply_fast_env()
     levers = []
     off = {t.strip() for t in (os.environ.get("MODEL_OPT_LEVERS_OFF") or "").split(",") if t.strip()}
-    for name, lever in TREE_LEVERS:
-        why = None
+    from af3_faster.install import _skip_reason           # the reasons install_fast itself goes by: this preview cannot drift from it
+
+    def skip(lever):
         if lever in off:
-            why = "levers_off"
-        elif lever == "COND_SHARE" and compat.native_has_cond_share():
-            why = "native_sample_scan_share"
-        elif lever == "ATOM_COND_HOIST" and compat.native_has_atom_cond():
-            why = "native_atom_cond"
-        elif lever == "DIFFUSION_HOIST" and compat.native_has_conditioning_only():
-            why = "native_pair_atom_cond"
+            return "levers_off"
+        try:
+            return _skip_reason(lever)
+        except Exception as e:  # noqa: BLE001  (a preview line must not stop the doctor)
+            return f"error:{type(e).__name__}"
+
+    for name, lever in TREE_LEVERS:
+        why = skip(lever)
         envn = FAST_ENV.get(f"AF3_JAX_{lever}") or FAST_ENV.get(f"AF3_{lever}") or os.environ.get(f"AF3_JAX_{lever}", "")
         levers.append(f"{lever}:{'skip:'+why if why else envn or 'on'}")
-    why_dh = None
-    if "DIFFUSION_HOIST" in off:
-        why_dh = "levers_off"
-    elif compat.native_has_conditioning_only():
-        why_dh = "native_pair_atom_cond"
+    why_dh = skip("DIFFUSION_HOIST")
     levers.append(
         f"DIFFUSION_HOIST:{'skip:' + why_dh if why_dh else FAST_ENV.get('AF3_DIFFUSION_HOIST') or 'on'}"
     )
@@ -139,7 +137,8 @@ def verdict(ok: bool, where: str, script: str, cc: str, probe: dict) -> tuple:
     from af3_faster import profiles
     problems, notes = [], []
     if not ok:
-        problems.append(f"AlphaFold 3 does not import ({where}): pip install 'af3-faster[alphafold3]', or install google-deepmind/alphafold3")
+        problems.append(f"AlphaFold 3 does not import ({where}): pip install 'af3-faster[alphafold3]' && af3-faster setup (google-deepmind 3.0.4), "
+                        "or pip install 'af3-faster[colabfold-jax]'")
     elif script.startswith("missing"):
         problems.append("no run_alphafold.py for this AlphaFold 3 release: set AF3_RUN_ALPHAFOLD to the script")
     try:

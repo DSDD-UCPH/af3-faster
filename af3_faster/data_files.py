@@ -86,7 +86,17 @@ def cache_flag(argv) -> list:
     if any(t.startswith("--cache_dir") for t in argv):
         return []
     from importlib import metadata
-    versions = "-".join(metadata.version(p) for p in ("alphafold3-colabfold", "jax", "tokamax"))
+
+    def version(dist):
+        try:
+            return metadata.version(dist)
+        except metadata.PackageNotFoundError:           # e.g. a checkout of the fork installed under another distribution name
+            if dist == "alphafold3-colabfold":
+                from af3_faster import compat
+                return compat.native_version() or "unknown"
+            return "unknown"
+
+    versions = "-".join(version(p) for p in ("alphafold3-colabfold", "jax", "tokamax"))
     root = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     return [f"--cache_dir={os.path.join(root, 'af3-faster', versions)}"]
 

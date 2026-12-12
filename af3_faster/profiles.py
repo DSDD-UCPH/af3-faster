@@ -50,12 +50,21 @@ def device() -> Device:
 
 
 def alphafold3_build() -> str:
-    """``"<distribution>==<version>"`` of the installed AlphaFold 3, or ``""``."""
+    """``"<distribution>==<version>"`` of the installed AlphaFold 3, or ``""``. Both distributions provide the ``alphafold3`` package;
+    with the metadata of both in one environment (one of them a leftover), the package that imports decides, as in ``compat``."""
+    found = {}
     for name in DISTRIBUTIONS:
         try:
-            return f"{name}=={metadata.version(name)}"
+            found[name] = metadata.version(name)
         except metadata.PackageNotFoundError:
             continue
+    if len(found) == 2 and found["alphafold3"].startswith("3."):          # not PyPI's unrelated ``alphafold3`` 0.0.x
+        from af3_faster import compat
+        name = DISTRIBUTIONS[0] if compat.native_has_decoded_ccd() else "alphafold3"
+        return f"{name}=={found[name]}"
+    for name in DISTRIBUTIONS:
+        if name in found:
+            return f"{name}=={found[name]}"
     return ""
 
 
@@ -113,6 +122,20 @@ def resolve(dev: Optional[Device] = None, build: Optional[str] = None, environ=N
     return Profile(id=cc if entry else "default", levers=tuple(merged.get("levers", ())), settings=dict(merged.get("settings", {})),
                    evidence=" ".join(x for x in (table["defaults"].get("evidence", ""), entry.get("evidence", "")) if x), build=build,
                    tiles_from=tiles_from, tiles=tiles, tile_layers=_tile_layers(table["compute_capability"], cc) if entry else ())
+
+
+def card_entry(key: str, environ=None, dev: Optional[Device] = None):
+    """``(compute capability, its <key> entry)`` for a table measured on the card itself (``triattn_xla``: the CUDA triangle-attention
+    rows; ``dit_gemm``: GEMM tiles by SM count), or ``(capability, None)`` without one. No entry either while ``AF3_FASTER_GPU_PROFILE``
+    (``--gpu-profile``) names ``default`` or another capability: the override asks for this card's entry to be left out, and another
+    card's binaries and tile counts do not carry over."""
+    env = os.environ if environ is None else environ
+    cc = (dev or device()).cc or ""
+    want = (env.get("AF3_FASTER_GPU_PROFILE") or "").strip()
+    if not cc or (want and want != cc):
+        return cc, None
+    table = load() if environ is None else load(environ)
+    return cc, table.get("compute_capability", {}).get(cc, {}).get(key)
 
 
 def _tile_layers(entries: dict, cc: str) -> tuple:

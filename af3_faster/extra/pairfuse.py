@@ -45,12 +45,13 @@ import os
 import jax
 import jax.numpy as jnp
 from jax.experimental import pallas as pl
+from jax.experimental.pallas import triton as plgpu
 
 from af3_faster.extra import config as xcfg
 
 F32, BF16 = jnp.float32, jnp.bfloat16
 _STATE = {"installed": False, "stream": False, "stock": {},
-          "counts": {"res_used": {}, "res_fallback": {}, "bshd": 0, "bshd_aside": 0, "ragged": 0, "ragged_core": {}, "ragged_trimul": 0}}
+          "counts": {"res_used": {}, "res_fallback": {}, "bshd": 0, "bshd_aside": 0, "ragged": 0, "ragged_core": {}, "ragged_trimul": 0, "trimul_pad": {}, "rowattn_tokens": {}}}
 
 
 # ------------------------------------------------------------------------------------------------ residual request
@@ -64,19 +65,22 @@ class _Req:
     out_s = None               # stream mode: S_k written by the wrapper that took the request
     shape = None               # stream mode: the module input's shape (a padded kernel call must not take the request)
     mask = None                # round mode, kind "transition": the pair mask the stock block multiplies the update by before the residual add
+    logits = None              # round mode, kind "transition" (experimental, LAUNCH_TRANSITION pl=1): (ln scale, ln offset, w [C, H]) of the
+                               # single track's pair logits; the wrapper that takes the request may write them from the same kernel
+    out_logits = None          # ... [H, N, N] written by that wrapper (read and cleared by PairFormerIteration)
 
 
 _REQ = _Req()
 
 
 @contextlib.contextmanager
-def _request(kind, mode="round", stream=None, want_s=False, shape=None, mask=None):
+def _request(kind, mode="round", stream=None, want_s=False, shape=None, mask=None, logits=None):
     _REQ.kind, _REQ.used, _REQ.mode, _REQ.stream, _REQ.want_s, _REQ.out_s = kind, False, mode, stream, want_s, None
-    _REQ.shape, _REQ.mask = shape, mask
+    _REQ.shape, _REQ.mask, _REQ.logits, _REQ.out_logits = shape, mask, logits, None
     try:
         yield _REQ
     finally:
-        _REQ.kind, _REQ.mode, _REQ.stream, _REQ.mask = None, "round", None, None
+        _REQ.kind, _REQ.mode, _REQ.stream, _REQ.mask, _REQ.logits = None, "round", None, None, None
 
 
 def _take(kind, x, mode="round") -> bool:
@@ -123,6 +127,69 @@ def ragged_mode() -> str:
     return v if v in ("1", "all") else "0"
 
 
+def rowattn_launch(n: int) -> dict:
+    """``LAUNCH_ROWATTN`` for a pair grid of ``n`` tokens: rows / group_rows / bq / num_warps / num_stages of the row-shared
+    triangle-attention core. A query block ``bq`` that does not divide ``n`` is served too, the kernel masks the short last block
+    (loads and stores); ``AF3_FASTER_ROWATTN_BQ_EXACT=1`` falls back to the kernel's 64-wide block at such sizes, as before.
+    ``bq1`` / ``n1``: the query block of a token count that 64 does not divide, up to ``n1`` tokens (a bucket between two multiples
+    of 64; NVIDIA GB10, 544-736 tokens: the 128-wide block with its short last block is 2-11 % per seed slower there than the
+    64-wide one)."""
+    every = xcfg.launch("ROWATTN")
+    rl = {k: v for k, v in every.items() if k in ("rows", "group_rows", "bq", "num_warps", "num_stages")}
+    if rl.get("bq") and n % rl["bq"] and os.environ.get("AF3_FASTER_ROWATTN_BQ_EXACT") == "1":
+        rl.pop("bq")
+    if every.get("bq1") and n % 64 and n <= every.get("n1", 0):
+        rl["bq"] = every["bq1"]
+    return rl
+
+
+def rowattn_tokens() -> tuple:
+    """``ROWATTN_TOKENS`` ``"224-384"`` -> ``(224, 384)``: in this token range the row-shared kernel stands in for the
+    triangle-attention core also where the provider serves another row for the call (NVIDIA GB10: its lent table serves ``cd_triatt``
+    from 224 to 384 tokens, the row-shared kernel is 1.13-1.16x per seed faster there). Another kernel, so the output is close, not
+    bit-identical, to the run without it. Empty or unset -> ``(0, 0)``: only where the provider itself serves the row-shared kernel."""
+    def parse(raw):
+        raw = str(raw or "").strip()
+        if not raw:
+            return (0, 0)
+        lo, _, hi = raw.partition("-")
+        try:
+            lo, hi = int(lo), int(hi)
+            if not 0 < lo <= hi:
+                raise ValueError
+        except ValueError:
+            raise ValueError(f"af3-faster: ROWATTN_TOKENS must be <first tokens>-<last tokens>, got {raw!r}") from None
+        return (lo, hi)
+    return xcfg.resolve("ROWATTN_TOKENS", parse, "")
+
+
+def trimul_pad(n: int) -> int:
+    """``LAUNCH_TRIMUL_PAD`` ``"608-695=704"`` (or ``"640=704"``; several entries comma-separated, the first match counts) -> the
+    length of the summed axis of the cd_trimul row's batched product at ``n`` tokens, 0 where no entry covers ``n``. The two operand
+    planes are then written (C, M, K) with M the kit's plane side and K this length, zero beyond the pair grid, so the product has
+    the same operands and K - M more zero terms per sum; its output stays (C, M, M). For a card whose BLAS takes a faster routine
+    from some length of the summed axis on (NVIDIA GB10: from 696). K must be a multiple of 8 and at least the plane side."""
+    def parse(text):
+        out = []
+        for part in (text or "").split(","):
+            if not part.strip():
+                continue
+            span, _, side = part.strip().partition("=")
+            lo, _, hi = span.partition("-")
+            try:
+                lo, hi, side = int(lo), int(hi or lo), int(side)
+            except ValueError:
+                raise ValueError(f"af3-faster: LAUNCH_TRIMUL_PAD: {part.strip()!r} is not <tokens>[-<tokens>]=<length>") from None
+            if side % 8 or side < -(-hi // 8) * 8 or lo > hi:
+                raise ValueError(f"af3-faster: LAUNCH_TRIMUL_PAD: the length for {lo}-{hi} tokens must be a multiple of 8 and at least the plane side, got {side}")
+            out.append((lo, hi, side))
+        return out
+    for lo, hi, side in xcfg.resolve("LAUNCH_TRIMUL_PAD", parse, ""):
+        if lo <= n <= hi:
+            return side
+    return 0
+
+
 def _ragged_take(act) -> bool:
     """The predicate ``af3_faster.fpf.patch`` asks at a pair size the tiles do not divide (its other tests passed and the attention
     core comes from the provider). The flat kernels are the bf16 kernel bodies: a float32 activation keeps the stock module there."""
@@ -134,14 +201,16 @@ def _masked_delta(delta, mask):
     return delta if mask is None else delta * mask[..., None].astype(delta.dtype)
 
 
-def _residual_call(kind, fn, act, mask=None):
+def _residual_call(kind, fn, act, mask=None, logits=None):
     kinds = xcfg.get("PAIRFUSE_RES_KINDS", "trimul,triatt,transition").split(",")
     if not _on("PAIRFUSE_RES") or kind not in kinds or act.shape[-1] < int(xcfg.get("PAIRFUSE_RES_MINC", "128")):
         _REQ.fallback_seen = True
         return act + _masked_delta(fn(), mask)
-    with _request(kind, mask=mask) as r:
+    with _request(kind, mask=mask, logits=logits) as r:
         out = fn()
         used = r.used
+    if not used:
+        _REQ.out_logits = None
     if used:
         _bump("res_used", kind)
         return out
@@ -180,25 +249,93 @@ def _make_trimul():
             compiler_params=CM._CP(num_warps=num_warps), name="af3x_trimul_k3_epilogue_res",
         )(t3f, xf, s1, o1, s2, o2, wo, bo, wg, bg, CM._ZERO)
 
+    def _k1s_kernel(x_ref, m_ref, s_ref, o_ref, wpp_ref, bpp_ref, wgp_ref, bgp_ref, wpq_ref, bpq_ref, wgq_ref, bgq_ref, p_ref, q_ref, *,
+                    n, npad, t, transposed, sc):
+        # CM._k1_kernel with the output channels of each plane taken in `sc` chunks: [C/sc, T] accumulators instead of [C, T], so the
+        # program needs fewer registers per thread (LAUNCH_TRIMUL sc1=<chunks>; the 12.0 entry runs sc1=2 with 4 warps).
+        g0, inside, valid, rows = CM._tile(n, npad, t, transposed)
+        io = p_ref.dtype
+        x = CM._rows_load(x_ref, rows, valid).astype(F32)
+        xhat, _ = CM._ln_rows(x)
+        xn = (xhat * s_ref[...][None, :] + o_ref[...][None, :]).astype(io)
+        m = CM._load(m_ref, (rows,), mask=valid, other=0.0).astype(F32)[None, :]
+        c = p_ref.shape[0]
+        cs = c // sc
+        for wp_ref, bp_ref, wg_ref, bg_ref, out_ref in ((wpp_ref, bpp_ref, wgp_ref, bgp_ref, p_ref), (wpq_ref, bpq_ref, wgq_ref, bgq_ref, q_ref)):
+            for j in range(sc):
+                ch = pl.ds(j * cs, cs)
+                gT = CM._mm(CM._load(wg_ref, (CM._A, ch)), xn, 0, 1) + CM._load(bg_ref, (ch,)).astype(F32)[:, None]
+                sg = CM._sigmoid(gT)
+                pT = CM._mm(CM._load(wp_ref, (CM._A, ch)), xn, 0, 1) + CM._load(bp_ref, (ch,)).astype(F32)[:, None]
+                CM._store(out_ref, (ch, pl.ds(g0, t)), ((m * pT) * sg).astype(io), mask=inside[None, :])
+
+    def prologue_split(xf, mf, n, s1, o1, wp_p, bp_p, wg_p, bg_p, wp_q, bp_q, wg_q, bg_q, *, transposed, t, num_warps, sc, num_stages=None):
+        NP, CZ = xf.shape
+        C = wp_p.shape[1]
+        G = CM._pad8(n) ** 2
+        full = lambda *shape: pl.BlockSpec(tuple(shape), lambda i: (0,) * len(shape))
+        plane = jax.ShapeDtypeStruct((C, G), xf.dtype)
+        cp = dict(num_warps=num_warps) if not num_stages else dict(num_warps=num_warps, num_stages=num_stages)
+        return pl.pallas_call(
+            functools.partial(_k1s_kernel, n=n, npad=CM._pad8(n), t=t, transposed=transposed, sc=sc), grid=(pl.cdiv(G, t),),
+            in_specs=[full(NP, CZ), full(NP), full(CZ), full(CZ)] + [full(CZ, C), full(C)] * 4,
+            out_specs=[full(C, G)] * 2, out_shape=[plane, plane],
+            compiler_params=CM._CP(**cp), name="af3x_trimul_k1_prologue_split",
+        )(xf, mf, s1, o1, wp_p, bp_p, wg_p, bg_p, wp_q, bp_q, wg_q, bg_q)
+
+    def prologue_rect(xf, mf, n, s1, o1, wp_p, bp_p, wg_p, bg_p, wp_q, bp_q, wg_q, bg_q, *, transposed, t, num_warps, kside, sc=1, num_stages=None):
+        # CM.prologue / prologue_split with the planes written (C, M, K): M = the kit's plane side rows of K = kside positions each. The
+        # kernels address a plane by its row length alone (flat g = i * K + k), so they are the same kernels with npad = K on a grid of
+        # M * K positions (t must divide M * K: every program's positions are inside the buffer).
+        NP, CZ = xf.shape
+        C = wp_p.shape[1]
+        G = CM._pad8(n) * kside
+        full = lambda *shape: pl.BlockSpec(tuple(shape), lambda i: (0,) * len(shape))
+        plane = jax.ShapeDtypeStruct((C, G), xf.dtype)
+        cp = dict(num_warps=num_warps) if not num_stages else dict(num_warps=num_warps, num_stages=num_stages)
+        kern = (functools.partial(CM._k1_kernel, n=n, npad=kside, t=t, transposed=transposed) if sc == 1
+                else functools.partial(_k1s_kernel, n=n, npad=kside, t=t, transposed=transposed, sc=sc))
+        return pl.pallas_call(
+            kern, grid=(G // t,),
+            in_specs=[full(NP, CZ), full(NP), full(CZ), full(CZ)] + [full(CZ, C), full(C)] * 4,
+            out_specs=[full(C, G)] * 2, out_shape=[plane, plane],
+            compiler_params=CM._CP(**cp), name="af3x_trimul_k1_prologue_rect",
+        )(xf, mf, s1, o1, wp_p, bp_p, wg_p, bg_p, wp_q, bp_q, wg_q, bg_q)
+
+    def _prologue(c, n=0):
+        sc = int(c.get("sc1", 1) or 1)
+        sc = sc if (sc > 1 and 128 % sc == 0) else 1
+        m, k = CM._pad8(n), (trimul_pad(n) if n else 0)
+        if k > m and (m * k) % c["t1"] == 0:                # LAUNCH_TRIMUL_PAD: a longer summed axis for the product
+            _STATE["counts"]["trimul_pad"][n] = k                # reported: token count -> length of the summed axis in use
+            return functools.partial(prologue_rect, kside=k, sc=sc, num_stages=int(c.get("s1", 0) or 0)), k
+        if sc > 1:
+            return functools.partial(prologue_split, sc=sc, num_stages=int(c.get("s1", 0) or 0)), m
+        return CM.prologue, m
+
     stock = CM.triangle_multiplication
 
     def triangle_multiplication(x, mask, params, *, equation, cfg=None):
         launch = xcfg.launch("TRIMUL")                     # t1 / w1: the prologue's pixels per program and warps (bitwise for any value)
         if not _take("trimul", x):
-            return stock(x, mask, params, equation=equation, cfg=({**(cfg or {}), **launch} or None))
+            kit = {k: v for k, v in launch.items() if k not in ("sc1", "s1")}        # the split prologue is this wrapper's only
+            return stock(x, mask, params, equation=equation, cfg=({**(cfg or {}), **kit} or None))
         # CM._forward with the residual epilogue (forward only: inference never differentiates the trunk).
         c = {**CM.DEFAULT_CFG, **(cfg or {}), **launch}
         transposed = equation == CM.EQ_IN
         w = CM.split_params(params, equation, x.dtype)
         N, _, CZ = x.shape
         xf, mf = x.reshape(N * N, CZ), mask.astype(x.dtype).reshape(N * N)
-        Pf, Qf = CM.prologue(xf, mf, N, w["s1"], w["o1"], *w["p"], *w["q"], transposed=transposed, t=c["t1"], num_warps=c["w1"])
+        pro, K = _prologue(c, N)
+        Pf, Qf = pro(xf, mf, N, w["s1"], w["o1"], *w["p"], *w["q"], transposed=transposed, t=c["t1"], num_warps=c["w1"])
         C, M = Pf.shape[0], CM._pad8(N)
-        t3 = jnp.einsum("cik,cjk->cij", Pf.reshape(C, M, M), Qf.reshape(C, M, M))
+        t3 = jnp.einsum("cik,cjk->cij", Pf.reshape(C, M, K), Qf.reshape(C, M, K))
         yf = epilogue_res(t3.reshape(C, M * M), xf, N, w["s1"], w["o1"], w["s2"], w["o2"], w["wo"], w["bo"], w["wg"], w["bg"],
                           t=c["t3"], num_warps=c["w3"])
         return yf.reshape(N, N, CZ)
 
+    triangle_multiplication.prologue_split = prologue_split
+    triangle_multiplication.prologue_rect = prologue_rect
     return CM, stock, triangle_multiplication
 
 
@@ -245,12 +382,64 @@ def _make_trimul_block():
     return FS, stock, trimul_block
 
 
+def _make_fpf_prologue():
+    """``LAUNCH_TRIMUL`` fsc=<chunks>[,ft=<tile>,fw=<warps>,fs=<stages>] (the 8.9 entry runs fsc=4 on a 64-wide tile): the fpf_trimul row's prologue with each
+    plane's output channels in ``fsc`` chunks (two [T, C / fsc] accumulators live instead of two [T, C]; the planes are the kit's bit
+    for bit) and, where given, another tile / warp / stage count than the row's table. -> (module, stock, new) or None when unset."""
+    c = xcfg.launch("TRIMUL")
+    sc = int(c.get("fsc", 0) or 0)
+    if sc < 2:
+        return None
+    from af3_faster._core.kernels import fpf_pallas_serve as FS
+    K = FS.kernels()[0]
+    stock = K.prologue
+
+    def _k1s(x_ref, m_ref, s_ref, o_ref, wpa_ref, wga_ref, wpb_ref, wgb_ref, a_ref, b_ref, *, cs, sc):
+        x = x_ref[...].astype(F32)
+        xn = K._ln(x, s_ref[...], o_ref[...]).astype(BF16)
+        m = m_ref[...].astype(F32)[:, None]
+        for wp, wg, out in ((wpa_ref, wga_ref, a_ref), (wpb_ref, wgb_ref, b_ref)):
+            for j in range(sc):
+                ch = pl.ds(j * cs, cs)
+                a = K._dot(xn, wp[:, ch]) * jax.nn.sigmoid(K._dot(xn, wg[:, ch])) * m
+                out[ch, :] = a.T.astype(out.dtype)
+
+    def prologue(act, mask, ln_scale, ln_offset, wpa, wga, wpb, wgb, *, transpose_out, t=64, num_warps=4, num_stages=2):
+        N, _, C = act.shape
+        t2, w2, s2 = int(c.get("ft", t)), int(c.get("fw", num_warps)), int(c.get("fs", num_stages))
+        if act.dtype != BF16 or C % sc or (C // sc) % 16 or N % t2:
+            return stock(act, mask, ln_scale, ln_offset, wpa, wga, wpb, wgb, transpose_out=transpose_out, t=t, num_warps=num_warps,
+                         num_stages=num_stages)
+        if not transpose_out:
+            xs, ms = pl.BlockSpec((None, t2, C), lambda i, jb: (i, jb, 0)), pl.BlockSpec((None, t2), lambda i, jb: (i, jb))
+        else:
+            xs, ms = pl.BlockSpec((t2, None, C), lambda j, kb: (kb, j, 0)), pl.BlockSpec((t2, None), lambda j, kb: (kb, j))
+        os_ = pl.BlockSpec((C, None, t2), lambda i, jb: (0, i, jb))
+        vec, mat = pl.BlockSpec((C,), lambda i, jb: (0,)), pl.BlockSpec((C, C), lambda i, jb: (0, 0))
+        plane = jax.ShapeDtypeStruct((C, N, N), act.dtype)
+        _bump("res_used", "fpf_prologue_split")
+        return pl.pallas_call(
+            functools.partial(_k1s, cs=C // sc, sc=sc), grid=(N, N // t2), in_specs=[xs, ms, vec, vec, mat, mat, mat, mat],
+            out_specs=[os_, os_], out_shape=[plane, plane], compiler_params=K._CP(num_warps=w2, num_stages=s2),
+            name="af3x_trimul_prologue_split")(act, mask, ln_scale, ln_offset, wpa, wga, wpb, wgb)
+
+    return K, stock, prologue
+
+
 # ------------------------------------------------------------------------------------------------ fused transition (fpf_transition row)
 def _make_transition():
     from af3_faster._core.kernels.fpf_pallas import transition_pallas as FT
 
-    def _ttr_res_kernel(x_ref, *refs, masked, nf, tf, eps):
+    def _ttr_res_kernel(x_ref, *refs, masked, nf, tf, eps, reload=False, tanh=False, logits=False):
+        # experimental (LAUNCH_TRANSITION rx=1 / at=1): reload = x is read again for the residual instead of being held in
+        # registers across the feature loop; tanh = the swish gate through the GPU's approximate tanh
         # refs: [m_ref,] s_ref, o_ref, wa_ref, wb_ref, w2_ref, out_ref; m_ref (masked) is the pair mask of the rows (0 / 1)
+        # logits (experimental, pl=1): refs end with ls_ref, lo_ref, wl_ref | out_ref, lg_ref; lg [H, T] = LN(act + delta) @ wl
+        if logits:
+            *refs, lg_ref = refs
+            refs = list(refs)
+            ls_ref, lo_ref, wl_ref = refs[-4:-1]
+            refs = refs[:-4] + refs[-1:]
         m_ref, (s_ref, o_ref, wa_ref, wb_ref, w2_ref, out_ref) = (refs[0], refs[1:]) if masked else (None, refs)
         x = x_ref[...].astype(F32)
         xn = FT._ln(x, s_ref[...], o_ref[...], eps).astype(BF16)
@@ -260,24 +449,40 @@ def _make_transition():
             fs = pl.ds(f * tf, tf)
             a = FT._dot(xn, wa_ref[:, fs])
             b = FT._dot(xn, wb_ref[:, fs])
-            c = (a * jax.nn.sigmoid(a) * b).astype(BF16)
+            sg = (0.5 + 0.5 * plgpu.approx_tanh(0.5 * a)) if tanh else jax.nn.sigmoid(a)
+            c = (a * sg * b).astype(BF16)
             return acc + FT._dot(c, w2_ref[fs, :])
 
         acc = jax.lax.fori_loop(0, nf, body, jnp.zeros((T, C), F32))
         y = acc.astype(out_ref.dtype).astype(F32)
         if masked:
             y = y * m_ref[...].astype(F32)[:, None]        # the stock block's bf16 update times the 0 / 1 mask: exact
-        out_ref[...] = (x + y).astype(out_ref.dtype)
+        if reload:
+            x = x_ref[...].astype(F32)
+        r = (x + y).astype(out_ref.dtype)
+        out_ref[...] = r
+        if logits:
+            rn = FT._ln(r.astype(F32), ls_ref[...], lo_ref[...], eps).astype(BF16)
+            lg_ref[...] = FT._dot(rn, wl_ref[...]).T.astype(lg_ref.dtype)
 
     stock = FT.fused_transition
 
-    def _launch(x, cfg):
+    def _launch(x, cfg, small=False):
         # t / num_warps / num_stages from the profile; a row tile that does not divide this call's rows keeps the kernel's own tile.
+        # ``small`` (the residual kernel of the pair stack): up to r1 rows the row tile t1, up to r2 rows t2, up to r3 rows t3, where
+        # the profile lists them. A pair grid of 32 or 64 tokens has fewer programs of the profile's tile than the card has SMs; a
+        # smaller tile fills it.
         c = {**FT.STATE["cfg"], **(cfg or {})}
-        launch = {k: v for k, v in xcfg.launch("TRANSITION").items() if k in ("t", "num_warps", "num_stages")}
+        every = xcfg.launch("TRANSITION")
+        launch = {k: v for k, v in every.items() if k in ("t", "num_warps", "num_stages")}
         rows = 1
         for d in x.shape[:-1]:
             rows *= int(d)
+        if small and launch.get("t"):
+            for r, t in (("r1", "t1"), ("r2", "t2"), ("r3", "t3")):
+                if every.get(r) and every.get(t) and rows <= every[r] and rows % every[t] == 0:
+                    launch["t"] = every[t]
+                    break
         if launch.get("t") and rows % launch["t"]:
             launch = {}
         return {**c, **launch}
@@ -288,7 +493,10 @@ def _make_transition():
             return stock(x, ln_scale, ln_offset, w1, w2, b2, eps=eps, cfg=(_launch(x, cfg) if x.dtype == BF16 else cfg))
         if xcfg.get("PAIRFUSE_RES_XLAADD"):          # debug: stock kernel + XLA add under the same request
             return x + _masked_delta(stock(x, ln_scale, ln_offset, w1, w2, b2, eps=eps, cfg=cfg), m)
-        c = _launch(x, cfg)
+        c = _launch(x, cfg, small=True)
+        extra = xcfg.launch("TRANSITION")
+        if extra.get("tf"):
+            c["tf"] = extra["tf"]
         C = x.shape[-1]
         if w1.ndim == 3:
             wa, wb = w1[:, 0, :], w1[:, 1, :]
@@ -311,14 +519,24 @@ def _make_transition():
         mask_spec = [pl.BlockSpec((t,), lambda i: (i,))] if masked else []
         mask_arg = [m.reshape(M).astype(dt)] if masked else []
         run = dict(interpret=True) if xcfg.get("PAIRFUSE_INTERPRET") == "1" else dict(compiler_params=FT._CP(num_warps=c["num_warps"], num_stages=c["num_stages"]))
+        lg = _REQ.logits if (extra.get("pl") and dt == BF16) else None      # experimental: the single track's pair logits from this kernel
+        lg_spec, lg_arg, out_spec, out_shape = [], [], pl.BlockSpec((t, C), lambda i: (i, 0)), jax.ShapeDtypeStruct((M, C), dt)
+        if lg is not None:
+            H = int(lg[2].shape[-1])
+            lg_spec = [pl.BlockSpec((C,), lambda i: (0,)), pl.BlockSpec((C,), lambda i: (0,)), pl.BlockSpec((C, H), lambda i: (0, 0))]
+            lg_arg = [lg[0].astype(F32), lg[1].astype(F32), lg[2].astype(dt)]
+            out_spec, out_shape = [out_spec, pl.BlockSpec((H, t), lambda i: (0, i))], [out_shape, jax.ShapeDtypeStruct((H, M), dt)]
         out = pl.pallas_call(
-            functools.partial(_ttr_res_kernel, masked=masked, nf=F // tf, tf=tf, eps=eps), grid=(M // t,),
+            functools.partial(_ttr_res_kernel, masked=masked, nf=F // tf, tf=tf, eps=eps, reload=bool(extra.get("rx")),
+                              tanh=bool(extra.get("at")), logits=lg is not None), grid=(M // t,),
             in_specs=[pl.BlockSpec((t, C), lambda i: (i, 0))] + mask_spec + [pl.BlockSpec((C,), lambda i: (0,)), pl.BlockSpec((C,), lambda i: (0,)),
-                      pl.BlockSpec((C, F), lambda i: (0, 0)), pl.BlockSpec((C, F), lambda i: (0, 0)), pl.BlockSpec((F, C), lambda i: (0, 0))],
-            out_specs=pl.BlockSpec((t, C), lambda i: (i, 0)),
-            out_shape=jax.ShapeDtypeStruct((M, C), dt),
-            name="af3x_fused_transition_res_mask" if masked else "af3x_fused_transition_res", **run,
-        )(x.reshape(M, C), *mask_arg, s, o, wa.astype(dt), wb.astype(dt), w2.astype(dt))
+                      pl.BlockSpec((C, F), lambda i: (0, 0)), pl.BlockSpec((C, F), lambda i: (0, 0)), pl.BlockSpec((F, C), lambda i: (0, 0))] + lg_spec,
+            out_specs=out_spec, out_shape=out_shape,
+            name=("af3x_fused_transition_res_mask" if masked else "af3x_fused_transition_res") + ("_logits" if lg is not None else ""), **run,
+        )(x.reshape(M, C), *mask_arg, s, o, wa.astype(dt), wb.astype(dt), w2.astype(dt), *lg_arg)
+        if lg is not None:
+            out, plane = out
+            _REQ.out_logits = plane.reshape(H, *lead)
         return out.reshape(*lead, C)
 
     return FT, stock, fused_transition
@@ -379,7 +597,19 @@ def _make_triattn():
                                     prefer=rest)
             except Exception:  # noqa: BLE001
                 return None
-        return dict(sel.config) if sel.row == "rowshared" else None
+        if sel.row == "rowshared":
+            return dict(sel.config)
+        lo, hi = rowattn_tokens()
+        if lo <= N <= hi:                                                    # ROWATTN_TOKENS: the row-shared kernel in place of the row the provider serves
+            try:
+                alt = S.resolve("attn", S.family("attn", kind="tri", heads=H, head_dim=D, n_seq=None), dt, N, word=TX.word(), key_masked=True,
+                                prefer=("rowshared",))
+            except Exception:  # noqa: BLE001
+                return None
+            if alt.row == "rowshared":
+                _bump("rowattn_tokens", N)
+                return dict(alt.config)
+        return None
 
     stock = FP.fused_with_core
 
@@ -416,12 +646,7 @@ def _make_triattn():
             try:
                 # rows / group_rows / bq / num_warps / num_stages from the profile: launch grouping only (each row keeps its own softmax
                 # state and walks the same key blocks; measured bitwise). bk, the key block, sets the summation order: never changed here.
-                rl = {k_: v_ for k_, v_ in xcfg.launch("ROWATTN").items() if k_ in ("rows", "group_rows", "bq", "num_warps", "num_stages")}
-                # A query block that does not divide N is served too: the kernel masks the short last block (loads and stores).
-                # AF3_FASTER_ROWATTN_BQ_EXACT=1 falls back to the kernel's 64-wide block at such sizes, as before.
-                if rl.get("bq") and N % rl["bq"] and os.environ.get("AF3_FASTER_ROWATTN_BQ_EXACT") == "1":
-                    rl.pop("bq")
-                o = rowshared_attention_bshd(q4, k4, v4, bias, mask2, **{"rows": rs.get("rows", 2), "order": rs.get("order", "grouped"), **rl})
+                o = rowshared_attention_bshd(q4, k4, v4, bias, mask2, **{"rows": rs.get("rows", 2), "order": rs.get("order", "grouped"), **rowattn_launch(N)})
                 _STATE["counts"]["bshd"] += 1
             except Exception:  # noqa: BLE001 - any refusal: fall back to af3-faster's own core below
                 o = None
@@ -487,11 +712,18 @@ def _make_stream():
     def fused_transition(x, ln_scale, ln_offset, w1, w2, b1=None, b2=None, *, activation="relu", eps=MT.LN_EPS, fast_variance=False,
                          cfg=None, f32_precision=None, sentinel=False, interpret=False):
         plain = (activation == "swiglu" and b1 is None and b2 is None and not sentinel and not interpret and x.dtype == BF16)
+        m = _REQ.mask if _REQ.kind == "transition" else None
+        plain = plain and (m is None or tuple(m.shape) == tuple(x.shape[:-1]))
         if not (plain and _stream_fits(x) and _take("transition", x, "stream")):
             return mt_stock(x, ln_scale, ln_offset, w1, w2, b1, b2, activation=activation, eps=eps, fast_variance=fast_variance, cfg=cfg,
                             f32_precision=f32_precision, sentinel=sentinel, interpret=interpret)
+        if _REQ.logits is not None:
+            a, _REQ.out_s, _REQ.out_logits = PS.mlp_transition_stream(MT, x, _REQ.stream, ln_scale, ln_offset, w1, w2, want_s=_REQ.want_s,
+                                                                      eps=eps, fast_variance=fast_variance, cfg=cfg, logits=_REQ.logits,
+                                                                      mask=m)
+            return a
         a, _REQ.out_s = PS.mlp_transition_stream(MT, x, _REQ.stream, ln_scale, ln_offset, w1, w2, want_s=_REQ.want_s, eps=eps,
-                                                 fast_variance=fast_variance, cfg=cfg)
+                                                 fast_variance=fast_variance, cfg=cfg, mask=m)
         return a
 
     def forward_only(fn, row, fallback):
@@ -520,8 +752,11 @@ def _stream_mode():
     return "rounded" if PS.stock_adds_are_f32_chained() else False
 
 
-def _stream_update(kind, fn, act, S, *, last):
+def _stream_update(kind, fn, act, S, *, last, logits=None, mask=None):
     """One pair update in stream mode. Returns (act_k, S_k); S_k is None after the last update when it was folded.
+
+    ``mask`` (kind "transition", OpenFold3 lineage): ``fn`` returns the unmasked update; the wrapper that takes the request applies
+    the pair mask in its kernel, and so does this function where nobody took it.
 
     "rounded" mode (only exact when the stock adds round after every add, e.g. --xla_allow_excess_precision=false):
     every update starts from the bf16 act (S = None) and nobody needs S back -- the epilogue writes bf16(act + delta)."""
@@ -529,7 +764,7 @@ def _stream_update(kind, fn, act, S, *, last):
         S, last = None, True
     kinds = xcfg.get("PAIRFUSE_RES_KINDS", "trimul,triatt,transition").split(",")
     if kind is not None and kind in kinds:
-        with _request(kind, mode="stream", stream=S, want_s=not last, shape=act.shape) as r:
+        with _request(kind, mode="stream", stream=S, want_s=not last, shape=act.shape, logits=logits, mask=mask) as r:
             out = fn()
             used, sk = r.used, r.out_s
         if used:
@@ -538,6 +773,7 @@ def _stream_update(kind, fn, act, S, *, last):
         _bump("res_fallback", kind)
     else:
         out = fn()
+    out = _masked_delta(out, mask)
     if _STATE["stream"] == "rounded":
         return act + out, None
     s = (act.astype(F32) if S is None else S) + out.astype(F32)      # the stock chain: f32 sum of the bf16 deltas
@@ -595,6 +831,22 @@ def _xla_layer_norm_of_stream(s, out_dtype):
     return _LN(name="single_pair_logits_norm")(s)
 
 
+def _pair_logit_params(C, H, dtype):
+    """(scale, offset) of ``single_pair_logits_norm`` and the weights [C, H] of ``single_pair_logits_projection``, under the stock names."""
+    import haiku as hk
+
+    class _LN(hk.Module):
+        def __call__(self):
+            return hk.get_parameter("scale", (C,), F32, init=jnp.ones), hk.get_parameter("offset", (C,), F32, init=jnp.zeros)
+
+    class _W(hk.Module):
+        def __call__(self):
+            return hk.get_parameter("weights", (C, H), dtype, init=jnp.zeros)
+
+    s, o = _LN(name="single_pair_logits_norm")()
+    return s, o, _W(name="single_pair_logits_projection")()
+
+
 def _make_pairformer(modules):
     import haiku as hk
     import inspect
@@ -627,25 +879,46 @@ def _make_pairformer(modules):
 
         def __call__(self, act, pair_mask, single_act=None, seq_mask=None, **fork_args):
             use_dropout, extra_pair_bias = fork_args.get("use_dropout", False), fork_args.get("extra_pair_bias")
-            if FORK and not self._fork_plain(use_dropout, extra_pair_bias):
-                _bump("res_fallback", "fork_variant")
+            # An argument this body does not read (a newer build's, or keep_mask with the build's PAD_KEEP kernels) changes what the
+            # iteration computes: the build's own iteration serves that call. (af3_faster.forkargs drops keep_mask while PAD_KEEP is off.)
+            newer = sorted(set(fork_args) - {"use_dropout", "extra_pair_bias"})
+            if FORK and (newer or not self._fork_plain(use_dropout, extra_pair_bias)):
+                _bump("res_fallback", "fork_args:" + ",".join(newer) if newer else "fork_variant")
                 return super().__call__(act, pair_mask, single_act, seq_mask, **fork_args)
             num_residues = act.shape[0]
+            lg = fused_logits = None
             if _STATE["stream"] and act.dtype == BF16 and _on("PAIRFUSE_RES") and \
                     act.shape[-1] >= int(xcfg.get("PAIRFUSE_RES_MINC", "128")):
                 ln_s = self.with_single and _pair_ln_reads_stream(act)
-                act, s_last = self._pair_stream(act, pair_mask, num_residues, keep_s=ln_s)
+                if _STATE["stream"] == "rounded" and self.with_single and act.ndim == 3 and xcfg.launch("TRANSITION").get("pl"):
+                    lg = _pair_logit_params(int(act.shape[-1]), self.config.single_attention.num_head, act.dtype)
+                act, s_last = self._pair_stream(act, pair_mask, num_residues, keep_s=ln_s, logits=lg)
+                fused_logits, _REQ.out_logits = (_REQ.out_logits if lg is not None else None), None
             else:
-                act, s_last = self._pair_round(act, pair_mask, num_residues), None
+                if self.with_single and act.ndim == 3 and xcfg.launch("TRANSITION").get("pl"):
+                    # experimental: the pair logits of the single track from the transition's kernel. Their parameters are read here
+                    # under the stock names (once: a second module of the same name would get another name).
+                    lg = _pair_logit_params(int(act.shape[-1]), self.config.single_attention.num_head, act.dtype)
+                act, s_last = self._pair_round(act, pair_mask, num_residues, logits=lg), None
+                fused_logits, _REQ.out_logits = (_REQ.out_logits if lg is not None else None), None
 
             if self.with_single:
                 assert self.config.single_attention is not None
-                if s_last is not None:      # stream mode, XLA-served LayerNorm: stock XLA fuses the residual chain into it (see _pair_ln_reads_stream)
-                    ln = _xla_layer_norm_of_stream(s_last, act.dtype)
+                if s_last is None and lg is not None:
+                    if fused_logits is not None:
+                        _bump("res_used", "pair_logits")
+                        pair_logits = fused_logits
+                    else:                   # the kernel did not take the request: the same lines in XLA with the parameters already read
+                        from af3_faster._core.kernels.pallas import serve as PS
+                        ln = PS.reference_layer_norm(act.astype(F32), lg[0], lg[1]).astype(act.dtype)
+                        pair_logits = jnp.transpose(jnp.einsum("...a,ah->...h", ln, lg[2]), [2, 0, 1])
                 else:
-                    ln = hm.LayerNorm(name='single_pair_logits_norm')(act)
-                pair_logits = hm.Linear(self.config.single_attention.num_head, name='single_pair_logits_projection')(ln)
-                pair_logits = jnp.transpose(pair_logits, [2, 0, 1])
+                    if s_last is not None:      # stream mode, XLA-served LayerNorm: stock XLA fuses the residual chain into it (see _pair_ln_reads_stream)
+                        ln = _xla_layer_norm_of_stream(s_last, act.dtype)
+                    else:
+                        ln = hm.LayerNorm(name='single_pair_logits_norm')(act)
+                    pair_logits = hm.Linear(self.config.single_attention.num_head, name='single_pair_logits_projection')(ln)
+                    pair_logits = jnp.transpose(pair_logits, [2, 0, 1])
                 if FORK:
                     attn = modules.diffusion_transformer.self_attention(
                         single_act, seq_mask, pair_logits=pair_logits, config=self.config.single_attention,
@@ -666,7 +939,7 @@ def _make_pairformer(modules):
             return act
 
         @hk.transparent
-        def _pair_round(self, act, pair_mask, num_residues):
+        def _pair_round(self, act, pair_mask, num_residues, logits=None):
             _REQ.fallback_seen = False
             act = _residual_call("trimul", lambda: modules.TriangleMultiplication(
                 self.config.triangle_multiplication_outgoing, self.global_config,
@@ -700,12 +973,13 @@ def _make_pairformer(modules):
                 act = act + _masked(self, pair_mask, modules.mapping.sharded_apply(transition_block, shard)(act))
             else:
                 # a masked block (OpenFold3 lineage) multiplies its update by the pair mask before the add: the request carries the mask
-                act = _residual_call("transition", lambda: transition_block(act), act, mask=(pair_mask if _masked_transitions(self) else None))
+                act = _residual_call("transition", lambda: transition_block(act), act, mask=(pair_mask if _masked_transitions(self) else None),
+                                     logits=logits)
 
             return act
 
         @hk.transparent
-        def _pair_stream(self, act, pair_mask, num_residues, keep_s=False):
+        def _pair_stream(self, act, pair_mask, num_residues, keep_s=False, logits=None):
             # Stream mode (af3_faster.extra.pairstream): the five updates carry the residual stream S in f32, as stock XLA does on this GPU.
             S = None
             act, S = _stream_update("trimul", lambda: modules.TriangleMultiplication(
@@ -725,11 +999,14 @@ def _make_pairformer(modules):
             transition_block = modules.TransitionBlock(self.config.pair_transition, self.global_config, name='pair_transition')
             shard = (modules.get_shard_size(num_residues, self.global_config.pair_transition_shard_spec)
                      if self.config.shard_transition_blocks else None)
-            if shard is not None or _masked_transitions(self):
+            masked = _masked_transitions(self)
+            if shard is not None or (masked and xcfg.get("PAIRFUSE_STREAM_MASKED", "0") != "1"):
                 act, S = _stream_update(None, lambda: _masked(self, pair_mask, modules.mapping.sharded_apply(transition_block, shard)(act)
                                                               if shard is not None else transition_block(act)), act, S, last=not keep_s)
             else:
-                act, S = _stream_update("transition", lambda: transition_block(act), act, S, last=not keep_s)
+                # PAIRFUSE_STREAM_MASKED=1: a masked block (OpenFold3 lineage) keeps the stream kernel, which applies the pair mask
+                act, S = _stream_update("transition", lambda: transition_block(act), act, S, last=not keep_s, logits=logits,
+                                        mask=(pair_mask if masked else None))
             return act, (S if keep_s else None)
 
     PairFormerIteration.__module__ = Stock.__module__
@@ -758,6 +1035,17 @@ def install() -> bool:
         for mod, attr, new in _make_stream():
             _STATE["stream_rebinds"].append((mod, attr, getattr(mod, attr)))
             setattr(mod, attr, new)
+    if not _STATE["stream"] and xcfg.launch("TRANSITION").get("pl"):
+        # experimental pair logits: the second output leaves the transition's call through the request, as S_k does in stream mode,
+        # so the provider's forward-only wrapper (a custom_vjp that only refuses differentiation) is bypassed for that call
+        from af3_faster._core.kernels.pallas import serve as SV
+        fo_stock = SV.forward_only
+        _STATE["stream_rebinds"].append((SV, "forward_only", fo_stock))
+        SV.forward_only = lambda fn, row, fallback: fn if (_REQ.kind == "transition" and _REQ.logits is not None) else fo_stock(fn, row, fallback)
+    fpf = _make_fpf_prologue()
+    if fpf is not None:
+        _STATE["stream_rebinds"].append((fpf[0], "prologue", fpf[1]))
+        fpf[0].prologue = fpf[2]
     _STATE["installed"] = True
     return True
 

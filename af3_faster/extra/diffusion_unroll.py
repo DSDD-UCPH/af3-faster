@@ -198,6 +198,7 @@ def install() -> bool:
     verbose = xcfg.flag("UNROLL_VERBOSE", False)
     _STATE["plan"] = spec
     stock_ls = hk.experimental.layer_stack
+    trunk_unroll = [w.strip() for w in (xcfg.get("TRUNK_UNROLL", "") or "").split(",") if w.strip()]
 
     def _fenced(f):
         # A loop iteration boundary materialises the carry; without it XLA may fuse across blocks (and elide
@@ -226,6 +227,12 @@ def install() -> bool:
     @functools.wraps(stock_ls)
     def layer_stack(num_layers, *args, **kwargs):
         if not (_STATE["active"] and kwargs.get("unroll", 1) == 1):
+            # experimental (TRUNK_UNROLL=<layers>): stacks outside the diffusion head with that many layers (48: the trunk's
+            # pairformer) fully unrolled, to measure what the per-block weight slices of the loop cost
+            if not _STATE["active"] and kwargs.get("unroll", 1) == 1 and str(num_layers) in trunk_unroll:
+                kwargs["unroll"] = int(num_layers)
+                _STATE["trunk_unrolled"] = _STATE.get("trunk_unrolled", 0) + 1
+                return lambda f: stock_ls(num_layers, *args, **kwargs)(_fenced(f))
             return stock_ls(num_layers, *args, **kwargs)
         mode, partial = _STATE["mode"]
         outer = _STATE.get("depth", 0) == 0

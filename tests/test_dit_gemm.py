@@ -36,6 +36,22 @@ def test_table_entries_parse_and_pick_by_rows():
     assert GM.pick("out", 100, 768, 768, table, ragged=True)["bm"] == 64 and GM.pick("out", 100, 768, 800, table, ragged=True) is None
     for rows in (320, 1600, 1920, 2560, 4480):
         assert GM.pick("qkvg", rows, 768, 3072, table, ragged=True) == GM.pick("qkvg", rows, 768, 3072, table)
+    # DITGEMM_RAGGED=keep: the table's row tile is not halved (its short last tile is masked); rows it divides get the same tile
+    assert GM.pick("qkvg", 1760, 768, 3072, table, ragged="keep")["bm"] == 128 and GM.pick("qkvg", 1600, 768, 3072, table, ragged="keep")["bm"] == 128
+    assert GM.pick("out", 100, 768, 800, table, ragged="keep") is None             # the columns must divide as before
+    for rows in (320, 1920, 2560):
+        assert GM.pick("qkvg", rows, 768, 3072, table, ragged="keep") == GM.pick("qkvg", rows, 768, 3072, table)
+    # a table that lists "rows": "keep" keeps its row tiles under DITGEMM_RAGGED=1 (the 8.9 table for 128 SMs); without the setting it halves as before
+    kept = GM.parse_table({"rows": "keep", "qkvg": [["*", [128, 64, 32, 8, 3]]]})
+    assert kept["rows"] == "keep" and "rows" not in table
+    assert GM.pick("qkvg", 1760, 768, 3072, kept, ragged=True)["bm"] == 128 and GM.pick("qkvg", 1760, 768, 3072, kept, ragged=False)["bm"] == 32
+    with pytest.raises(ValueError, match="rows"):
+        GM.parse_table({"rows": "halve"})
+    by = profiles.load({})["compute_capability"]
+    assert by["8.9"]["dit_gemm"]["by_cores"]["128"]["rows"] == "keep"           # RTX 4090: 1.02-1.06x per seed at 192-480 tokens
+    assert by["8.6"]["dit_gemm"]["by_cores"]["84"]["rows"] == "keep"            # RTX 3090 Ti: 1.01-1.03x per seed at 192-480 tokens
+    assert not any("rows" in t for c, t in by["8.9"]["dit_gemm"]["by_cores"].items() if c != "128")   # RTX 4070 SUPER: 1.00x
+    assert not any("rows" in t for t in by["12.0"]["dit_gemm"]["by_cores"].values())                  # RTX 5090: 1.00x
     forced = dict(bm=64, bn=64, bk=32, num_warps=4, num_stages=3)
     assert GM.pick("trans", 5120, 1536, 768, table, forced) == forced              # LAUNCH_DITGEMM: one tile everywhere
     for bad in ({"out": [[640, [64, 64, 64, 4]]]}, {"out": [[640, [64, 64, 0, 4, 3]]]}, {"out": [[640, None], [320, None]]}, {"out": [[640, "64,64,x,4,3"]]},

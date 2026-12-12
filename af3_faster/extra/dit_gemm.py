@@ -36,7 +36,8 @@ the tile is picked for that row count.
 Settings: ``LAUNCH_DITGEMM`` = ``bm=..,bn=..,bk=..,num_warps=..,num_stages=..`` forces one tile for every product and size
 (experiments); ``DITGEMM_MAX_TOKENS`` bounds the token count served (default: no bound, the table decides); ``DITGEMM_RAGGED`` =
 ``1`` keeps a 64-row tile where the rows are no multiple of 64 (a token count that is none) and masks the short last tile, where
-the default halves the tile to 32 rows (``pick``).
+the default halves the tile to 32 rows (``pick``); ``keep`` does not halve the table's row tile at all and masks its short last
+tile (a 128-row tile stays a 128-row tile at 1120 rows).
 """
 from __future__ import annotations
 
@@ -92,9 +93,13 @@ def max_tokens():
 def parse_table(entry) -> dict:
     """A profile entry -> ``{kind: [(max rows, tile dict | None), ...]}`` (bounds ascending; raises ``ValueError`` on a malformed entry)."""
     out = {}
-    unknown = sorted(set(entry or {}) - set(KINDS) - {"evidence", "by_cores"})
+    unknown = sorted(set(entry or {}) - set(KINDS) - {"evidence", "by_cores", "rows"})
     if unknown:
         raise ValueError(f"af3-faster: dit_gemm table: unknown products {unknown}; known: {list(KINDS)}")
+    if (entry or {}).get("rows") not in (None, "keep"):
+        raise ValueError(f"af3-faster: dit_gemm table: rows is 'keep' or absent, got {entry['rows']!r}")
+    if (entry or {}).get("rows"):
+        out["rows"] = "keep"          # with DITGEMM_RAGGED=1 this table's row tiles are not halved (pick)
     for kind in KINDS:
         rows = []
         last = 0
@@ -152,9 +157,11 @@ def divides(m: int, k: int, n: int, cfg: dict) -> bool:
     return m % cfg["bm"] == 0 and n % cfg["bn"] == 0 and k % cfg["bk"] == 0
 
 
-def ragged_rows() -> bool:
-    """``DITGEMM_RAGGED``: a row tile that divides the rows at no width from 64 up keeps 64 rows and the kernel masks the short last tile."""
-    return xcfg.get("DITGEMM_RAGGED", "0") == "1"
+def ragged_rows():
+    """``DITGEMM_RAGGED``: ``1`` a row tile that divides the rows at no width from 64 up keeps 64 rows and the kernel masks the short
+    last tile; ``keep`` the table's row tile is not halved at all: it is launched as listed, with its short last tile masked."""
+    v = xcfg.get("DITGEMM_RAGGED", "0")
+    return "keep" if v == "keep" else v == "1"
 
 
 def pick(kind: str, m: int, k: int, n: int, table: dict, forced=None, ragged=None):
@@ -162,7 +169,9 @@ def pick(kind: str, m: int, k: int, n: int, table: dict, forced=None, ragged=Non
     does not divide ``m`` is halved down to 32 and the tile must divide the product. With ``ragged`` (default: the setting
     ``DITGEMM_RAGGED``) the halving stops at 64 rows and a tile that still does not divide ``m`` is launched with its short last row
     tile masked; the columns and K must divide as before. Where the rows are a multiple of 64 (every token count that is one, at any
-    sample count) both rules give the same tile. tokamax's SwiGLU kernel masks partial tiles."""
+    sample count) both rules give the same tile. With ``ragged="keep"``, or with ``ragged`` and a table that lists ``"rows": "keep"``,
+    the row tile is not halved (the table's tile, last tile masked): on a card whose table holds 128-row tiles the halved 64-row tile
+    is the slower one. tokamax's SwiGLU kernel masks partial tiles."""
     cfg = forced if kind in GEMMS else None
     if cfg is None:
         cfg = next((tile for bound, tile in table.get(kind, ()) if m <= bound), None)
@@ -172,11 +181,62 @@ def pick(kind: str, m: int, k: int, n: int, table: dict, forced=None, ragged=Non
     if kind not in GEMMS:
         return cfg
     ragged = ragged_rows() if ragged is None else ragged
-    while cfg["bm"] > (64 if ragged else 32) and m % cfg["bm"]:
+    if ragged is True and table.get("rows") == "keep":
+        ragged = "keep"
+    while ragged != "keep" and cfg["bm"] > (64 if ragged else 32) and m % cfg["bm"]:
         cfg["bm"] //= 2
     if ragged:
         return cfg if n % cfg["bn"] == 0 and k % cfg["bk"] == 0 else None
     return cfg if divides(m, k, n, cfg) else None
+
+
+def split_k():
+    """``DITGEMM_SK`` (experimental): ``trans=4:64-64-32-4-4,out=2`` -> ``{kind: (parts, tile dict | None)}``. A product listed here
+    is launched with its K range in ``parts`` equal pieces, one program per (row tile, column tile, piece), each writing a float32
+    partial sum; the pieces are added and rounded once. More programs than the card has multiprocessors where the plain grid has fewer.
+    An optional tile replaces the table's for that product."""
+    out = {}
+    for part in (xcfg.get("DITGEMM_SK", "") or "").split(","):
+        if not part.strip():
+            continue
+        kind, _, rest = part.strip().partition("=")
+        sk, _, tile = rest.partition(":")
+        out[kind] = (int(sk), dict(zip(FIELDS, (int(v) for v in tile.split("-")))) if tile else None)
+    return out
+
+
+def gemm_sk(x, w, *, sk: int, bm: int, bn: int, bk: int, num_warps: int, num_stages: int, interpret: bool = False):
+    """``gemm`` with K split in ``sk`` pieces (rows a multiple of ``bm``): float32 partials [sk, M, N], summed, one rounding."""
+    import jax
+    import jax.numpy as jnp
+    from jax.experimental import pallas as pl
+    from jax.experimental.pallas import triton as plgpu
+
+    m, k = x.shape
+    n = w.shape[-1]
+    gm, gn, kp = m // bm, n // bn, k // sk
+
+    def kernel(x_ref, w_ref, o_ref):
+        k0 = (pl.program_id(0) % sk) * kp
+
+        def body(t, acc):
+            ks = pl.ds(k0 + t * bk, bk)
+            return acc + jnp.dot(plgpu.load(x_ref.at[:, ks]), plgpu.load(w_ref.at[ks, :]), preferred_element_type=jnp.float32)
+
+        acc = jax.lax.fori_loop(0, kp // bk, body, jnp.zeros((bm, bn), jnp.float32))
+        plgpu.store(o_ref.at[0, :, :], acc)
+
+    part = pl.pallas_call(
+        kernel,
+        name="af3x_dit_gemm_sk",
+        grid=(gm * gn * sk,),
+        out_shape=jax.ShapeDtypeStruct((sk, m, n), jnp.float32),
+        in_specs=[pl.BlockSpec((bm, k), lambda p: (p // (gn * sk), 0)), pl.BlockSpec((k, bn), lambda p: (0, (p // sk) % gn))],
+        out_specs=pl.BlockSpec((1, bm, bn), lambda p: (p % sk, p // (gn * sk), (p // sk) % gn)),
+        compiler_params=plgpu.CompilerParams(num_warps=num_warps, num_stages=num_stages),
+        interpret=interpret,
+    )(x, w.astype(x.dtype))
+    return jnp.sum(part, axis=0).astype(x.dtype)
 
 
 def gemm(x, w, *, bm: int, bn: int, bk: int, num_warps: int, num_stages: int, interpret: bool = False):
@@ -231,6 +291,14 @@ def make_product(kind: str, table: dict, forced=None, interpret: bool = False):
     def plain(x, *ws):
         m, k = x.shape
         cfg = pick(kind, int(m), int(k), sum(int(w.shape[-1]) for w in ws), table, forced)
+        sk, sk_tile = split_k().get(kind, (1, None))
+        if sk > 1:
+            c = sk_tile or cfg
+            if c is not None and m % c["bm"] == 0 and sum(int(w.shape[-1]) for w in ws) % c["bn"] == 0 and k % (sk * c["bk"]) == 0:
+                key = f"{kind}:{m}:sk{sk}:" + "-".join(str(c[f]) for f in FIELDS)
+                _STATE["served"][key] = _STATE["served"].get(key, 0) + 1
+                w = ws[0] if len(ws) == 1 else jnp.concatenate([w.astype(x.dtype) for w in ws], axis=1)
+                return gemm_sk(x, w, sk=sk, interpret=interpret, **c)
         if cfg is None:
             key = f"{kind}:{m}:cublas"
             _STATE["served"][key] = _STATE["served"].get(key, 0) + 1
@@ -324,8 +392,7 @@ def install(table=None) -> bool:
 
     forced = _STATE["forced"] = forced_cfg()
     if table is None:
-        dev = profiles.device()
-        entry = profiles.load().get("compute_capability", {}).get(dev.cc or "", {}).get("dit_gemm")
+        entry = profiles.card_entry("dit_gemm")[1]
         if entry is None and forced is None:
             return False                                 # no tiles measured for this capability: cuBLAS as before
         table = table_for(entry, device_cores())

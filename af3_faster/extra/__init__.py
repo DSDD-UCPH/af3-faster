@@ -4,7 +4,8 @@
   PAIRFUSE            no triangle-attention transposes + residual adds fused into kernel epilogues (pairfuse.py)
   DIFFUSION_UNROLL    unroll the diffusion head's layer stacks: no per-step slice copies (diffusion_unroll.py)
   TEMPLATE_DEDUP      embed identical (e.g. all-dummy) template slots once (template_dedup.py)
-  OF3_LOGITS_HOIST    ColabFold 3.1.7: the kit's pair-logit hoist, which skips that tree on its own (of3_logits_hoist.py)
+  OF3_LOGITS_HOIST    ColabFold: the kit's pair-logit hoist where it skips that tree on its own, its precompute in a private RNG sequence;
+                      steps aside on 3.1.12 and 3.1.13, which precompute the logits themselves (of3_logits_hoist.py)
   ATOM_ADALN_HOIST    the atom transformers' conditioning projections once per sample, not per step (atom_adaln_hoist.py)
   ATOM_KEYS           the atom transformers' key side per atom, gathered after projection or read in place (atom_keys.py, atom_window.py)
   TRIATTN_ROWS        the kit's pre-compiled CUDA triangle-attention row on the cards whose provider tables leave it out (A100, RTX 5090; triattn_rows.py)
@@ -43,7 +44,7 @@ from af3_faster.extra import config
 
 LEVERS = ("token_logits_hoist", "pairfuse", "diffusion_unroll", "template_dedup", "of3_logits_hoist", "atom_adaln_hoist", "atom_keys", "dit_rowshared",
           "triattn_rows", "dit_cond_merge", "dit_gemm", "dit_flat", "msa_rows", "atom_rows")
-_STATE = {"installed": None, "profile": None, "skipped": ()}
+_STATE = {"installed": None, "profile": None, "skipped": (), "aside": ()}
 
 
 def selection(environ=None):
@@ -108,15 +109,21 @@ def install(environ=None) -> list:
     profile, wanted, skipped = plan(environ)
     config.set_profile(profile.settings)
     importlib.import_module("af3_faster.extra.smem_fix").install()   # tile-memory cap for tokamax's GLU default (64 tokens on 99 KiB cards); no-op elsewhere
-    done = []
-    for name in wanted:
-        if importlib.import_module(f"af3_faster.extra.{name}").install() is not False:      # False: the lever stepped aside by name
-            done.append(name)
-    _STATE.update(installed=tuple(done), profile=profile, skipped=skipped)
+    done, aside = [], []
+    from af3_faster import forkargs
+    try:
+        for name in wanted:
+            if importlib.import_module(f"af3_faster.extra.{name}").install() is not False:
+                done.append(name)
+            else:
+                aside.append(name)                      # False: the lever stepped aside by name (it says why on its own line)
+    finally:
+        forkargs.wrap_installed()                       # last rebinding is done (or a lever raised): the replacement layers bound so far take newer builds' arguments
+    _STATE.update(installed=tuple(done), profile=profile, skipped=skipped, aside=tuple(aside))
     dev = profiles.device()
     print(f"{PREFIX} EXTRA profile={profile.id} "
           f"gpu={dev.name.replace(' ', '_') or 'none'} cc={dev.cc or 'none'} build={profile.build or 'none'} "
-          f"installed={','.join(done) or 'none'}", flush=True)
+          f"installed={','.join(done) or 'none'}" + (f" stepped_aside={','.join(aside)}" if aside else ""), flush=True)
     if skipped:
         print(f"{PREFIX} EXTRA skipped={','.join(skipped)} reason=not_validated_for_{profile.build or 'this_build'} "
               f"(AF3_FASTER_EXTRA_FORCE=1 overrides)", flush=True)

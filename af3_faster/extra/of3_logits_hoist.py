@@ -165,6 +165,12 @@ def install() -> bool:
         _STATE.update(installed=True, af3_faster="installed by af3-faster; the extra lever isolated its RNG use")
         print("[af3-faster] EXTRA of3_logits_hoist: af3-faster HOIST_LOGITS was already active; its precompute now runs in a private RNG sequence", flush=True)
         return True
+    from af3_faster import compat
+    if compat.native_precomputes_pair_logits():
+        # alphafold3-colabfold 3.1.12 and 3.1.13 precompute these pair logits themselves (and their head hands them on): nothing left to hoist
+        _STATE.update(installed=False, af3_faster="stepped aside: native_pair_logits_precompute")
+        print("[af3-faster] EXTRA of3_logits_hoist: stepped aside (this build precomputes the pair logits itself)", flush=True)
+        return False
     if not hasattr(DT, "_stack"):
         raise RuntimeError("of3_logits_hoist: diffusion_transformer has no _stack")
     _STATE["shimmed"] = _shim_helpers(DT)

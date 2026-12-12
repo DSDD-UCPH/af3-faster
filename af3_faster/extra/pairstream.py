@@ -122,8 +122,15 @@ def attn_epilogue_stream(A, o, act, sprev, ln_scale, ln_offset, wg_t, wo, *, tra
 
 
 # ------------------------------------------------------------------------------------------------ mlp_transition (swiglu, bf16)
-def mlp_transition_stream(MT, x, sprev, ln_scale, ln_offset, w1, w2, *, want_s, eps=None, fast_variance=False, cfg=None):
-    """MT = mlp_transition_pallas. MT._kernel (swiglu, no biases, bf16 route) with the stream tail. Raises MT.NotServed like stock."""
+def mlp_transition_stream(MT, x, sprev, ln_scale, ln_offset, w1, w2, *, want_s, eps=None, fast_variance=False, cfg=None, logits=None,
+                          mask=None):
+    """MT = mlp_transition_pallas. MT._kernel (swiglu, no biases, bf16 route) with the stream tail. Raises MT.NotServed like stock.
+
+    ``logits`` = (ln scale, ln offset, w [C, H]): the kernel also writes ``LayerNorm(bf16(S_k)) @ w`` as [H, M] (the single track's
+    pair logits, read from the rows it has just made); the result is then ``(act, S_k, logits or None)``.
+
+    ``mask`` (the rows' 0 / 1 pair mask, OpenFold3 lineage): the bf16 update is multiplied by it before it joins the stream, as the
+    stock block does (exact)."""
     eps = MT.LN_EPS if eps is None else eps
     cfg = {**MT.DEFAULT_CFG, **(cfg or {})}
     C = int(x.shape[-1])
@@ -144,8 +151,13 @@ def mlp_transition_stream(MT, x, sprev, ln_scale, ln_offset, w1, w2, *, want_s, 
         M *= int(d)
     nf = F // tf
 
+    with_lg = logits is not None and M % t == 0
+    H = int(logits[2].shape[-1]) if with_lg else 0
+
     def kern(x_ref, s_ref, o_ref, wa_ref, wb_ref, w2_ref, *rest):
-        sp_ref, outs = (None, rest) if sprev is None else (rest[0], rest[1:])
+        sp_ref, rest = (None, rest) if sprev is None else (rest[0], rest[1:])
+        m_ref, rest = (None, rest) if mask is None else (rest[0], rest[1:])
+        lg_in, outs = (rest[:3], rest[3:]) if with_lg else (None, rest)
         rows = pl.program_id(0) * t + jnp.arange(t, dtype=jnp.int32)
         valid = rows < M
         xr = MT._load(x_ref, (slice(None), slice(None)), mask=valid[:, None], other=0.0)
@@ -159,10 +171,16 @@ def mlp_transition_stream(MT, x, sprev, ln_scale, ln_offset, w1, w2, *, want_s, 
 
         acc = jax.lax.fori_loop(0, nf, body, jnp.zeros((t, C), F32))
         sp = xr if sp_ref is None else MT._load(sp_ref, (slice(None), slice(None)), mask=valid[:, None], other=0.0)
-        s = sp.astype(F32) + acc.astype(dt).astype(F32)
+        delta = acc.astype(dt).astype(F32)
+        if m_ref is not None:
+            delta = delta * MT._load(m_ref, (slice(None),), mask=valid, other=0.0).astype(F32)[:, None]
+        s = sp.astype(F32) + delta
         MT._store(outs[0], (slice(None), slice(None)), s.astype(dt), mask=valid[:, None])
-        if len(outs) > 1:
+        if len(outs) > (2 if with_lg else 1):
             MT._store(outs[1], (slice(None), slice(None)), s, mask=valid[:, None])
+        if with_lg:
+            rn = MT._layer_norm(s.astype(dt).astype(F32), lg_in[0][...], lg_in[1][...], eps, fast_variance).astype(dt)
+            outs[-1][...] = MT._dot(rn, lg_in[2][...], None).T.astype(dt)
 
     full = lambda *shape: pl.BlockSpec(shape, lambda i: (0,) * len(shape))
     rs = pl.BlockSpec((t, C), lambda i: (i, 0))
@@ -173,12 +191,22 @@ def mlp_transition_stream(MT, x, sprev, ln_scale, ln_offset, w1, w2, *, want_s, 
     if sprev is not None:
         args.append(sprev.reshape(M, C))
         in_specs.append(rs)
+    if mask is not None:
+        args.append(mask.reshape(M).astype(dt))
+        in_specs.append(pl.BlockSpec((t,), lambda i: (i,)))
     out_shape, out_specs = _outs((M, C), dt, rs, want_s)
+    if with_lg:
+        args += [logits[0].astype(F32), logits[1].astype(F32), logits[2].astype(dt)]
+        in_specs += [full(C), full(C), full(C, H)]
+        out_shape, out_specs = out_shape + [jax.ShapeDtypeStruct((H, M), dt)], out_specs + [pl.BlockSpec((H, t), lambda i: (0, i))]
     res = pl.pallas_call(kern, grid=(pl.cdiv(M, t),), in_specs=in_specs, out_specs=out_specs, out_shape=out_shape,
                          compiler_params=MT._CP(num_warps=int(cfg["num_warps"]), num_stages=int(cfg["num_stages"])),
-                         name="af3x_mlp_transition_stream")(*args)
+                         name="af3x_mlp_transition_stream" + ("_logits" if with_lg else ""))(*args)
     a, sk = _ret(res, want_s)
-    return a.reshape(*lead, C), (None if sk is None else sk.reshape(*lead, C))
+    a, sk = a.reshape(*lead, C), (None if sk is None else sk.reshape(*lead, C))
+    if logits is None:
+        return a, sk
+    return a, sk, (res[-1].reshape(H, *lead) if with_lg else None)
 
 
 # ------------------------------------------------------------------------------------------------ mode detection

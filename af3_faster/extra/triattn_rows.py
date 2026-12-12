@@ -106,13 +106,12 @@ def apply(cc: str, ent: dict) -> dict:
 
 
 def install() -> bool:
-    dev = profiles.device()
-    ent = profiles.load().get("compute_capability", {}).get(dev.cc, {}).get("triattn_xla")
-    if not ent or not dev.cc:
-        return False                                     # no entry for this card: the provider's tables as they are
+    cc, ent = profiles.card_entry("triattn_xla")
+    if not ent or not cc:
+        return False                                     # no entry for this card (or --gpu-profile leaves it out): the provider's tables as they are
     if ent.get("default") is False and not xcfg.flag("TRIATTN_ROWS", False):
         return False                                     # an opt-in entry (AF3_FASTER_TRIATTN_ROWS=1): the provider's tables as they are
-    apply(dev.cc, ent)
+    apply(cc, ent)
     return True
 
 
