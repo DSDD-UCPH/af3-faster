@@ -94,11 +94,13 @@ def _load_lever(name: str):
 def _skip_reason(lever: str) -> str | None:
     if lever == "COND_SHARE" and compat.native_has_cond_share():
         return NATIVE_SKIP[lever]
-    if lever == "COND_SHARE" and compat.native_sample_has_param("global_config"):
-        # The kit copy re-implements the 3.0.x ``sample`` body; a native sample that gained arguments (3.1.7) has moved on. The lever then
-        # edits the native source itself (extra/cond_share_native.py); a native sample those edits no longer fit stays as it is.
+    if lever == "COND_SHARE":
+        # Edit the installed native ``sample`` source rather than replacing it with a hardcoded 3.0.x copy
+        # (preserves 3.1.x arguments/branches and any custom fork logic; skips cleanly if anchors differ).
+        # The reason names why (wrapped, closure, decorated, foreign_module, anchor_missing, ...): the sampler then runs as installed.
         from af3_faster.extra import cond_share_native
-        return None if cond_share_native.native_supported()[0] else "native_sample_signature"
+        ok, detail = cond_share_native.native_supported()
+        return None if ok else "native_sample_unsupported:" + str(detail).split(":")[0]
     if lever == "ATOM_COND_HOIST" and compat.native_has_atom_cond():
         return NATIVE_SKIP[lever]
     if lever == "DIFFUSION_HOIST" and compat.native_has_conditioning_only():

@@ -253,6 +253,8 @@ Default: `AF3_FLASHPAIRFORMER=both`. Off: `AF3_FLASHPAIRFORMER=off`.
 
 **How much.** 1-9 % on orig (5× less of that work). Colabfold native already shares it; skipped (`native_sample_scan_share`).
 
+**How.** The installed `diffusion_head.sample` is edited in place (five exact text edits of its own source, rebuilt on the module's live globals), so a tree's extra arguments, branches, `unroll` and custom sampler code stay. A sampler the edits do not fit, or one that is wrapped, decorated, a closure or bound from another module, is left as it is: the log prints `SKIP COND_SHARE reason=native_sample_unsupported:<cause>` and `af3-faster doctor` shows the same reason. That tree then runs without this lever's gain.
+
 **Output.** Same math. Default **on**.
 
 ## Defaults on orig vs colabfold

@@ -1,6 +1,7 @@
-"""COND_SHARE on alphafold3-colabfold 3.1.7: the native sampler source edited so the step's conditioning is traced once per step, not per sample.
+"""COND_SHARE: the installed sampler's own source edited so the step's conditioning is traced once per step, not per sample.
 
-Runs only where the installed alphafold3 is the 3.1.x fork whose ``diffusion_head.sample`` takes ``global_config`` (skipped on 3.0.x).
+Runs on the installed alphafold3, whichever tree it is: 3.0.x (``sample(denoising_step, batch, key, config)``, ``unroll=4``) and the
+3.1.x fork whose ``sample`` also takes ``global_config``. Skipped only where the installed sampler does not take the edits.
 """
 import os
 import types
@@ -12,7 +13,10 @@ DH = pytest.importorskip("alphafold3.model.network.diffusion_head")
 from af3_faster import compat  # noqa: E402
 from af3_faster.extra import cond_share_native as CN  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not compat.native_sample_has_param("global_config"), reason="needs the 3.1.x native sample (global_config)")
+pytestmark = [
+    # a sampler the edits no longer fit (alphafold3-colabfold >= 3.1.18 rewrote it): the lever steps aside by name
+    pytest.mark.skipif(not CN.native_supported()[0], reason=f"the installed native sample does not take the edits: {CN.native_supported()[1]}"),
+]
 
 
 def _run(sample_fn, shapes):
@@ -28,7 +32,8 @@ def _run(sample_fn, shapes):
         def step(pos, t):
             c = jnp.sin(t) * jnp.ones((16,))                  # derived from t_hat alone: the step's 'conditioning'
             return pos * (1.0 / (1.0 + t)) + 0.01 * c[:3].sum()
-        return sample_fn(denoising_step=step, batch=batch, key=key, config=cfg, global_config=None)
+        extra = {"global_config": None} if compat.native_has_param(DH.sample, "global_config") else {}   # the 3.1.x argument
+        return sample_fn(denoising_step=step, batch=batch, key=key, config=cfg, **extra)
 
     tf = hk.transform(f)
     key = jax.random.PRNGKey(0)
@@ -61,5 +66,8 @@ def test_edited_sampler_matches_native_and_traces_t_hat_unbatched():
     o_native, o_edit = _run(native, s_native), _run(edited, s_edit)
     assert s_native == {(3,)}                                  # stock: the conditioning is traced per sample (batch 3)
     assert s_edit == {()}                                      # lever: once per step
-    assert state["traced"] >= 1 and compat.native_has_param(edited, "global_config")
+    assert state["traced"] >= 1
+    assert compat.native_has_param(edited, "global_config") == compat.native_has_param(native, "global_config")   # the tree's own signature
+    src, _ = CN.edited_source(native)
+    assert ("unroll=4" in src) == ("unroll=4" in __import__("inspect").getsource(native))                         # ... and its own unroll
     assert abs(o_native - o_edit).max() < 1e-4
