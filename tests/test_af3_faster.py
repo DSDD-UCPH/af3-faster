@@ -454,7 +454,7 @@ def test_prefix():
     assert PREFIX == "[af3-faster]"
     assert EXIT_NOT_ACTIVE == 3
     assert "openfold3" in FAST_MODELS
-    assert __version__ == "0.4.1"
+    assert __version__ == "0.4.2"
 
 
 def test_gate_refuses_protenix():

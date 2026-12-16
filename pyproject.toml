@@ -14,7 +14,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "af3-faster"
-version = "0.4.1"
+version = "0.4.2"
 description = "Fast mode for an existing AlphaFold 3 install: FlashPairformer + Pallas levers, exact-math extra levers, per-GPU profiles"
 readme = "README.md"
 requires-python = ">=3.12"

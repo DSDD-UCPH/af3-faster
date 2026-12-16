@@ -336,6 +336,28 @@ def test_model_gate_follows_the_trees_model_registry(monkeypatch):
     assert _Spec.configure is stock and MG.model() is None
 
 
+def test_openbind0_is_served_like_the_models_it_shares_a_layout_with(monkeypatch):
+    """OpenBind 0 (OpenFold3 v0.5.0, ``--model openbind0``): OpenFold3's features and atom blocks, AlphaFold 3's token block
+    (one pair LayerNorm for the whole diffusion stack). Each lever that names its models has to name it on the right side."""
+    import types
+
+    from af3_faster import FAST_MODELS, OF3_MODELS, compat
+    from af3_faster.extra import atom_keys_native, dit_cond_merge, dit_flat, dit_gemm
+    from af3_faster.extra import model_gate as MG
+    assert "openbind0" in FAST_MODELS and "openbind0" in OF3_MODELS
+    assert "openbind0" in MG.VALIDATED and "openbind0" in atom_keys_native.PLAIN_MODELS and "openbind0" in dit_gemm.PLAIN_MODELS
+    assert "openbind0" in dit_flat.PLAIN_MODELS and "openbind0" not in dit_flat.NATIVE_MODELS        # the AlphaFold 3 layout of the block
+    assert "openbind0" not in dit_cond_merge.NATIVE_MODELS and compat.per_block_pair_ln(types.SimpleNamespace(model="openbind0")) is False
+    monkeypatch.delenv("AF3_FASTER_FEATURE_MODELS", raising=False)
+    monkeypatch.setattr(MG, "_STATE", _gate_state(types.SimpleNamespace(ModelSpec=_Spec)))
+    try:
+        assert MG.install() and not MG.allowed()
+        _Spec("openbind0").configure({})
+        assert MG.allowed() and MG.model() == "openbind0"
+    finally:
+        MG.uninstall()
+
+
 def test_feature_levers_act_for_validated_models_only_where_the_tree_serves_several(monkeypatch):
     import os
     import types

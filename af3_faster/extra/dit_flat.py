@@ -62,7 +62,7 @@ _CTX = {"channels": None, "cond_spec": None}        # widths of the diffusion he
 _PREP = {}                                          # {"prep": the prepared operands of the sample being traced}
 _PRE = {}                                           # {"plain": True} while this lever's own precompute call runs (ColabFold tree)
 NATIVE_MODELS = ("openfold3",)                      # ColabFold tree, a pair LayerNorm per block: the models whose block this transcribes
-PLAIN_MODELS = ("alphafold3",)                      # ColabFold tree, the AlphaFold 3 layout: the same
+PLAIN_MODELS = ("alphafold3", "openbind0")          # ColabFold tree, the AlphaFold 3 layout (one pair LayerNorm for the stack; OpenBind 0 has it too): the same
 LOOP_LOGITS_BYTES = 2**30                           # google-deepmind tree, super-block loop kept: all blocks' logits at most this
 RUNTIME_BLOCK_INDEX = xcfg.get("DIT_FLAT_RUNTIME_INDEX", "1") != "0"     # a block's conditioning terms at a run-time index (see flat_step)
 

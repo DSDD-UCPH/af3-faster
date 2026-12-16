@@ -759,7 +759,7 @@ def drop_model_flag(argv: list[str]) -> list[str]:
 
     init_py = DST_PKG / "__init__.py"
     itext = init_py.read_text(encoding="utf-8")
-    itext = itext.replace('__version__ = "0.1.0"', '__version__ = "0.4.1"')
+    itext = itext.replace('__version__ = "0.1.0"', '__version__ = "0.4.2"')
     init_py.write_text(itext, encoding="utf-8")
 
     sbf = DST_PKG / "levers" / "sampler_bf16.py"

@@ -465,8 +465,8 @@ Each (token bucket, atom bucket, MSA bucket) combination is its own compiled pro
 set (proteins next to nucleic-acid complexes, single sequences next to deep alignments) compiles up to a handful per token bucket, which
 is why there are three atom buckets and two MSA buckets and not more. `AF3_FASTER_ATOM_ROWS=off` and `AF3_FASTER_MSA_ROWS=off` keep the
 stock padding. Both levers act during featurisation; a process that featurises for the model has to apply them too, which fullFold's
-look-ahead featurisation children do (see [fullFold](#fullfold)). On the ColabFold tree they act for AlphaFold 3 and OpenFold3 weights
-only: that tree's other model families build their features in their own ways, and the levers wait for the model's name before they
+look-ahead featurisation children do (see [fullFold](#fullfold)). On the ColabFold tree they act for AlphaFold 3, OpenFold3 and
+OpenBind 0 weights only: that tree's other model families build their features in their own ways, and the levers wait for the model's name before they
 touch a feature (`AF3_FASTER_FEATURE_MODELS` names other models for a trial).
 
 Looked at in the same profile and left, by the 2 % rule: fused kernels for the atom blocks (transition with its LayerNorm, gate and
@@ -807,7 +807,7 @@ What changed for these weights:
 * **`msa_rows` and `atom_rows`** act during featurisation, before any model code runs, and this tree serves about a dozen model
   families that build their features in their own ways (structural tokens that compute the atom features a second time with another
   token count, native adapters that read the flat atom list). The tree names the model when the model configuration is made; the two
-  levers wait for that and act for AlphaFold 3 and OpenFold3 weights only (`extra/model_gate.py`; `AF3_FASTER_FEATURE_MODELS` names
+  levers wait for that and act for AlphaFold 3, OpenFold3 and OpenBind 0 weights only (`extra/model_gate.py`; `AF3_FASTER_FEATURE_MODELS` names
   other models for a trial).
 
 The same profile with these levers: 3.84 s of kernels at 512 tokens (trunk 2.24 s, token transformer 1.25 s in 48 600 kernels, atom
@@ -851,6 +851,58 @@ are unchanged.
 Inputs that are not plain proteins (the real inputs with a DNA duplex, an RNA, GDP and Mg, a ligand given as SMILES, heme, ATP with two phosphorylated residues; tRNA alone), against the default levers as they were, every heavy atom after one superposition: on the RTX 5080 all levers: median deviation over every heavy atom 0.53 A, inputs above their two seeds' distance 0 of 9; with the key window: median deviation over every heavy atom 0.53 A, inputs above their two seeds' distance 0 of 9; the package's defaults: median deviation over every heavy atom 0.53 A, inputs above their two seeds' distance 0 of 9; on the RTX 4090, four inputs dense enough in atoms to take the 12- and 18-atoms-per-token lists and the stock 24: 0.94 A, 0 of 4 above. The key window against the gathered keys on those inputs: identical structures.
 
 **AlphaFold 3 weights on this tree** take the same levers: the padding levers, the atom blocks' prepared step, and `dit_flat` through a precompute call of its own (the kit's `HOIST_LOGITS` makes none where the pair LayerNorm is shared by the blocks). Measured: RTX 4090, synthetic inputs, 128 tokens 1.24 -> 0.70 s per seed (1.77x), 512 tokens 6.95 -> 4.96 s per seed (1.40x); RTX 5090 (repeat), the 25 real inputs, the package's defaults against the default levers as they were: 1.160x over the whole set (233.1 -> 201.1 s for the steady seeds; 1.244x geometric mean per input); median CA deviation 0.03 A over the inputs, 0.02 A on the 13 inputs with a mean pLDDT of 80 or more against 0.30 A between two seeds there; inputs whose median deviation exceeds their median seed-to-seed distance: 0; samples beyond the reference's largest seed-to-seed distance: 0 of 250; mean pLDDT shift +0.01; the mixed-chemistry inputs on the RTX 5080: 0.23 A median over every heavy atom, 0 of 9 above their seeds' distance.
+
+#### OpenBind 0 weights
+
+OpenBind 0 is the OpenFold3 v0.5.0 release; the ColabFold tree runs it with `--model openbind0`. Its features, trunk and atom
+blocks are OpenFold3's. Its token transformer has the AlphaFold 3 layout: one pair LayerNorm for the whole diffusion stack, not one
+per block. The levers that name their models therefore take it on the matching side: `msa_rows`, `atom_rows`, `atom_keys` and
+`dit_gemm` as for OpenFold3, `dit_flat` through the precompute call it makes for AlphaFold 3 weights on this tree. With that it runs
+at OpenFold3's times.
+
+Seconds per seed, synthetic inputs, 5 diffusion samples, 3 seeds, the time is the last seed (`alphafold3-colabfold 3.1.21`):
+
+| | 64 | 128 | 256 | 384 | 512 | 768 | 1024 |
+|---|---|---|---|---|---|---|---|
+| **RTX 5090** | | | | | | | |
+| native (`--mode off`) | fails | 1.71 | 3.76 | 6.64 | 9.76 | 21.09 | 35.52 |
+| kit levers only (`--no-extra`) | 1.03 | 1.34 | 2.61 | 4.55 | 6.32 | 13.46 | 23.01 |
+| fast mode (default) | 0.46 | 0.66 | 1.33 | 2.37 | 3.67 | 7.86 | 14.13 |
+| fast mode over native | | 2.59x | 2.83x | 2.80x | 2.66x | 2.68x | 2.51x |
+| fast mode over kit levers only | 2.24x | 2.03x | 1.96x | 1.92x | 1.72x | 1.71x | 1.63x |
+| **RTX 4090** | | | | | | | |
+| native (`--mode off`) | fails | 2.38 | 5.47 | 10.30 | 17.13 | 36.01 | 60.44 |
+| kit levers only (`--no-extra`) | 1.33 | 1.78 | 3.22 | 5.63 | 8.71 | 18.23 | 30.51 |
+| fast mode (default) | 0.49 | 0.71 | 1.47 | 2.90 | 4.64 | 10.57 | 18.38 |
+| fast mode over native | | 3.35x | 3.72x | 3.55x | 3.69x | 3.41x | 3.29x |
+| fast mode over kit levers only | 2.71x | 2.51x | 2.19x | 1.94x | 1.88x | 1.72x | 1.66x |
+
+Native fails in the 64-token bucket as it does for the other weights (tokamax's shared-memory request). OpenFold3 and AlphaFold 3
+weights in fast mode on the same tree and inputs: 1.34 / 3.68 / 14.16 s and 1.32 / 3.61 / 14.02 s at 256 / 512 / 1024 tokens on the
+RTX 5090, 1.49 / 4.64 / 18.38 s and 1.46 / 4.60 / 18.17 s on the RTX 4090.
+
+Homo-oligomers of a 335-residue protein through fullFold, 2 seeds, seconds per seed (native / fast mode): 1005 tokens 36.7 / 14.7,
+1340 tokens 64.9 / 27.7, 2010 tokens 158.7 / 72.0 on the RTX 5090; 63.4 / 19.0, 111.8 / 35.4 and 271.5 / 104.7 on the RTX 4090.
+OpenFold3 weights take 14.7 / 27.6 / 73.4 s and 18.9 / 35.3 / 97.8 s there.
+
+What the model-named levers give for these weights, twelve real inputs of 110 to 884 tokens with 3 seeds each as one fullFold batch
+(fast mode without them / with them, wall-clock seconds including the compiles):
+
+| GPU | without | with | |
+|---|---|---|---|
+| RTX 5090 | 249 | 208 | 1.20x |
+| RTX 4090 | 318 | 248 | 1.28x |
+| RTX 3090 Ti | 536 | 470 | 1.14x |
+| RTX 4070 Ti SUPER | 544 | 448 | 1.21x |
+| RTX 4070 SUPER | 772 | 628 | 1.23x |
+| RTX 4070 | 856 | 706 | 1.21x |
+| GB10 | 1046 | 793 | 1.32x |
+
+The RTX 5090 and RTX 4090 ran `alphafold3-colabfold 3.1.21`, the other cards 3.1.7. One lever at a time gives 1.05-1.08x per batch
+on the RTX 5090 (1.03-1.10x on the RTX 4090); they add up. On every card and input, fast mode differs from the native run of the same
+seed by less than two native seeds differ from each other (median CA distance 0.03-0.5 A on the inputs the model is confident
+about, where two seeds are 0.2-3.4 A apart; mean pLDDT within 0.3, pTM and ipTM within 0.05). The three oligomers pass the same
+distance check.
 
 #### The largest OpenFold3 size
 

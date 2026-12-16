@@ -12,7 +12,7 @@ pip install af3-faster                    # AlphaFold 3 is already there: leaves
 pip install "af3-faster[alphafold3]"      # no AlphaFold 3 yet, google-deepmind's: its dependencies, then
 af3-faster setup                          #   builds AlphaFold 3 3.0.4 (needs a C++ compiler, about 10 minutes once)
 
-pip install "af3-faster[colabfold-jax]"   # no AlphaFold 3 yet, sokrypton's colabfold-jax 3.1.21 (also OpenFold3)
+pip install "af3-faster[colabfold-jax]"   # no AlphaFold 3 yet, sokrypton's colabfold-jax 3.1.21 (also OpenFold3, OpenBind 0)
 
 af3-faster doctor                         # READY, or what to fix
 ```
@@ -33,6 +33,7 @@ All other flags are AlphaFold 3's own (`af3-faster --helpfull`).
 |---|---|
 | `--mode off` | plain AlphaFold 3 |
 | `--model openfold3` | OpenFold3 weights (ColabFold build only) |
+| `--model openbind0` | OpenBind 0 weights, the OpenFold3 v0.5.0 release (ColabFold build only) |
 | `--no-extra` | only the levers of Anthropic's kit |
 | `af3-faster profiles` | the settings this GPU gets |
 
@@ -73,6 +74,13 @@ OpenFold3 weights (ColabFold build, `--model openfold3`):
 | RTX 4070 | 16.7 / 9.2 / **4.1** | 49.5 / 25.6 / **12.7** | 169 / 94.0 / **50.6** |
 | RTX 3090 Ti | 10.5 / 6.0 / **2.8** | 29.2 / 14.6 / **7.8** | 140 / 52.3 / **29.0** |
 | GB10 (DGX Spark) | 30.0 / 17.6 / **6.4** | 85.4 / 46.5 / **19.0** | 280 / 175 / **66.8** |
+
+OpenBind 0 weights (ColabFold build, `--model openbind0`) run at OpenFold3's times:
+
+| GPU | 256 tokens | 512 tokens | 1024 tokens |
+|---|---|---|---|
+| RTX 5090 | 3.8 / 2.6 / **1.3** | 9.8 / 6.3 / **3.7** | 35.5 / 23.0 / **14.1** |
+| RTX 4090 | 5.5 / 3.2 / **1.5** | 17.1 / 8.7 / **4.6** | 60.4 / 30.5 / **18.4** |
 
 Anthropic's kit is set up for the A100, H100 and H200. af3-faster adds tuned kernel tile tables for the RTX 40 and 50 series, the RTX 3090 Ti and the GB10 (measured on the RTX 4090, RTX 5090, RTX 3090 Ti and GB10); the kit-only times of all RTX cards and the GB10 are measured with these tables. The kit has no config for the B200, although its kernel library carries pair-stack tiles for that card; af3-faster adds builds of the kit's two CUDA triangle-attention kernels for that card (the kit's binaries do not load there) and tiles for the SwiGLU products of the diffusion module. On the A100 and H100 the kit's tiles for the pair-stack kernels were as fast as any alternative and are kept; only the tiles for the matrix products of the diffusion module were added there. Settings are chosen by compute capability, not by card name.
 

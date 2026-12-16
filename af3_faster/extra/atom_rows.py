@@ -20,7 +20,7 @@ on fewer rows and may be served by another GEMM kernel.
 The list is sized during featurisation, so a process that featurises for this one has to apply the lever as well: fullFold's
 look-ahead featurisation children do (``feat_child``; without it fullFold would find their features different and switch its pool off).
 
-On the ColabFold tree the lever acts for AlphaFold 3 and OpenFold3 weights only (``model_gate``: the tree's other models build
+On the ColabFold tree the lever acts for AlphaFold 3, OpenFold3 and OpenBind 0 weights only (``model_gate``: the tree's other models build
 their features in their own ways, which were not measured); for any other model the features are left as they are.
 """
 from __future__ import annotations

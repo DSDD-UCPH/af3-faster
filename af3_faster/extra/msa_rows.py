@@ -20,7 +20,7 @@ Not bit-identical in general: the products run over fewer (zero) rows and cuBLAS
 The crop is part of featurisation, so a process that featurises for this one has to apply it as well: fullFold's look-ahead
 featurisation children do (``feat_child``; without it fullFold would find their features different and switch its pool off).
 
-On the ColabFold tree the lever acts for AlphaFold 3 and OpenFold3 weights only (``model_gate``: the tree's other models build
+On the ColabFold tree the lever acts for AlphaFold 3, OpenFold3 and OpenBind 0 weights only (``model_gate``: the tree's other models build
 their features in their own ways, which were not measured); for any other model the features are left as they are.
 """
 from __future__ import annotations

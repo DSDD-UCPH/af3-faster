@@ -274,7 +274,7 @@ def test_validated_levers_gate_the_plan():
     _, wanted317, skipped317 = extra.plan({}, prof317)
     assert {"atom_keys", "dit_rowshared", "of3_logits_hoist"} <= set(wanted317)                      # measured with OpenFold3 weights,
     # every default lever serves the ColabFold build (measured with OpenFold3 weights; msa_rows / atom_rows act for
-    # AlphaFold 3 and OpenFold3 weights only there: extra/model_gate.py), and dit_flat has a seam on each tree
+    # AlphaFold 3, OpenFold3 and OpenBind 0 weights only there: extra/model_gate.py), and dit_flat has a seam on each tree
     assert set(skipped317) == set() and {"dit_cond_merge", "dit_gemm", "dit_flat", "msa_rows", "atom_rows"} <= set(wanted317)
     assert {"dit_cond_merge", "dit_gemm", "dit_flat"} <= set(wanted) and set(skipped) == {"of3_logits_hoist"}
     prof = profiles.resolve(DEV["5090"], "alphafold3==0.0.1", {})

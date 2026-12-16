@@ -4,7 +4,7 @@ A lever of the model code reads ``global_config.model`` when a module is traced.
 (``msa_rows``, ``atom_rows``) have no module to ask: the features are built before the first trace, and on the ColabFold tree
 (3.1.7) one install serves about a dozen model families, several of which build their features differently (structural tokens that
 compute the atom features a second time with another token count, native adapters that read the flat atom list, self-alignments
-with one row). Those levers are measured with AlphaFold 3 and OpenFold3 weights only.
+with one row). Those levers are measured with AlphaFold 3, OpenFold3 and OpenBind 0 (OpenFold3 v0.5.0) weights only.
 
 The ColabFold tree names the model when the model configuration is made: ``model_registry.ModelSpec.configure`` writes
 ``config.global_config.model``. This module wraps that method and remembers the name, and tells its listeners. fullFold and
@@ -12,7 +12,7 @@ The ColabFold tree names the model when the model configuration is made: ``model
 
   google-deepmind tree (no registry)       ``allowed()`` is always True: one model
   ColabFold tree, model not announced      False: nobody has said which model the features are for
-  ColabFold tree, ``alphafold3`` / ``openfold3``   True
+  ColabFold tree, ``alphafold3`` / ``openfold3`` / ``openbind0``   True
   ColabFold tree, any other model          False
 ``AF3_FASTER_FEATURE_MODELS`` (comma list, or ``all``) replaces the list of allowed models, for trying a lever on another model.
 """
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from af3_faster.extra import config as xcfg
 
-VALIDATED = ("alphafold3", "openfold3")
+VALIDATED = ("alphafold3", "openfold3", "openbind0")
 _STATE = {"hooked": False, "registry": None, "stock": None, "model": None, "listeners": [], "announced": 0}
 
 

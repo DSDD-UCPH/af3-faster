@@ -42,7 +42,7 @@ _WINDOW = []                       # stack of the window plan (start, pad, pad_r
 _ACTIVE = []                       # stack of {"aln": {name: (scale, bias)}, "azi": {name: gate}} for the block being traced
 _PRE = {"atom_cond": None}         # the head's atom conditioning while its precompute runs
 _TERMS = {}                        # transformer name -> {"terms", "logits" (the stash it belongs to), "window", "mode"} of the sample being traced
-PLAIN_MODELS = ("alphafold3", "openfold3")
+PLAIN_MODELS = ("alphafold3", "openfold3", "openbind0")
 
 
 def _fallback(reason: str) -> None:

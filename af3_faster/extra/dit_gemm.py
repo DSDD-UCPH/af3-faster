@@ -51,6 +51,7 @@ from af3_faster.extra import config as xcfg
 GEMMS = ("qkvg", "out", "trans")                # products on this module's GEMM
 KINDS = GEMMS + ("glu",)                        # and the SwiGLU, on tokamax's kernel with a tile from the table
 FIELDS = ("bm", "bn", "bk", "num_warps", "num_stages")
+PLAIN_MODELS = ("alphafold3", "openfold3", "openbind0")   # ColabFold tree: the models whose token block this module transcribes
 _STATE = {"installed": False, "stock": None, "forced": None, "max_tokens": None, "table": None,
           "traced": {"qkvg": 0, "out": 0, "glu": 0, "vmapped": 0}, "served": {}, "aside": {}, "skipped": None}
 
@@ -416,8 +417,8 @@ def install(table=None) -> bool:
         return alive["on"] and SB._STATE["depth"] > 0 and x.ndim == 2 and x.dtype == dtype and int(x.shape[0]) <= limit
 
     def plain_model(global_config) -> bool:
-        """AlphaFold 3 or OpenFold3 weights: the block this module transcribes. The ColabFold tree's other models change it."""
-        return compat.model_name(global_config) in ("alphafold3", "openfold3") and not foreign(global_config, False)
+        """AlphaFold 3, OpenFold3 or OpenBind 0 weights: the block this module transcribes. The ColabFold tree's other models change it."""
+        return compat.model_name(global_config) in PLAIN_MODELS and not foreign(global_config, False)
 
     # the ColabFold tree's self_attention takes these; at these values it is the AlphaFold 3 block
     sa_defaults = {"kq_norm": False, "gate_bias": 0.0, "use_gating_query": True, "project_output": True, "rope": None}
